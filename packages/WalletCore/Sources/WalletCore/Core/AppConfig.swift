@@ -79,7 +79,19 @@ enum AppConfig {
     }
 
     static var swapApiUrl: String {
-        AppEnvironment.config.swapApiUrl
+        if let override = (Bundle.main.object(forInfoDictionaryKey: "SwapApiUrl") as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+            !override.isEmpty
+        {
+            return override.hasSuffix("/") ? String(override.dropLast()) : override
+        }
+        return AppEnvironment.config.swapApiUrl
+    }
+
+    static var userAgent: String {
+        let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+            .flatMap { $0.isEmpty ? nil : $0 } ?? "0.0.0"
+        return "Thwallet/\(version) (iOS)"
     }
 
     static var etherscanKeys: [String] {

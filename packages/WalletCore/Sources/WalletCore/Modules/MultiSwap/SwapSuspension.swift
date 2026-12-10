@@ -123,6 +123,7 @@ enum CanonicalAssetId {
         .seiEvm: "SEI",
         .hyperEvm: "HYPEREVM",
         .robinhood: "ROBINHOOD",
+        .arc: "ARC",
     ]
 
     /// The gas asset's ticker per chain — NOT always the chain code (`BASE.ETH`, `BSC.BNB`,
@@ -159,6 +160,7 @@ enum CanonicalAssetId {
         .seiEvm: "SEI",
         .hyperEvm: "HYPE",
         .robinhood: "ETH",
+        .arc: "USDC",
     ]
 
     private static let wrappedSolMint = "So11111111111111111111111111111111111111112"

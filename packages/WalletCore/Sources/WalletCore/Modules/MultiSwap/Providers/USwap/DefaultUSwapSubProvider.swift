@@ -41,6 +41,29 @@ public class DefaultUSwapSubProvider: USwapSubProvider {
         supportsSourceToken(tokenIn) && asset(token: tokenIn) != nil && asset(token: tokenOut) != nil
     }
 
+    public func batchRateKey(tokenIn: Token, tokenOut: Token) -> USwapBatchRateKey? {
+        guard supports(tokenIn: tokenIn, tokenOut: tokenOut),
+              let assetIn = asset(token: tokenIn),
+              let assetOut = asset(token: tokenOut)
+        else {
+            return nil
+        }
+
+        return USwapBatchRateKey(
+            sellAsset: assetIn,
+            buyAsset: assetOut,
+            chainId: commitRequestBuilder.chainId(token: tokenIn)
+        )
+    }
+
+    public var batchApi: USwapMultiSwapApi? {
+        api
+    }
+
+    public func prepareBatchRate(tokenIn: Token, tokenOut: Token) async {
+        _ = try? await commitRequestBuilder.destinationAddress(recipient: nil, tokenIn: tokenIn, tokenOut: tokenOut)
+    }
+
     public func rate(input: USwapRateInput) async throws -> USwapRateResult {
         guard let assetIn = asset(token: input.tokenIn) else {
             throw SwapError.unsupportedTokenIn
@@ -51,10 +74,7 @@ public class DefaultUSwapSubProvider: USwapSubProvider {
         }
 
         // Preserve the dry-quote destination resolution and cache so a generated
-        // address is replayed by the same request builder during commit. Best-effort:
-        // the account may be unable to receive tokenOut at all (external-recipient
-        // swap) — the recipient entered before confirmation then supplies the
-        // destination, so a failed resolution must not kill the dry quote.
+        // address is replayed by the same request builder during preview/commit.
         _ = try? await commitRequestBuilder.destinationAddress(recipient: nil, tokenIn: input.tokenIn, tokenOut: input.tokenOut)
 
         let request = USwapMultiSwapApi.RateRequest(
@@ -63,7 +83,8 @@ public class DefaultUSwapSubProvider: USwapSubProvider {
             sellAmount: input.amountIn,
             slippage: input.slippage,
             chainId: commitRequestBuilder.chainId(token: input.tokenIn),
-            providerIds: [info.id]
+            providerIds: [info.id],
+            sessionId: input.sessionId
         )
         let result = try await api.rate(request)
 
@@ -71,7 +92,8 @@ public class DefaultUSwapSubProvider: USwapSubProvider {
             throw SwapError.noRoutes
         }
 
-        return USwapRateResult(response: quote)
+        let replay = USwapRouteReplay(addressRules: quote.addressRules, sessionId: input.sessionId)
+        return USwapRateResult(response: quote, replay: replay)
     }
 
     public func preview(input: USwapPreviewInput) async throws -> USwapPreviewResult {
@@ -83,6 +105,22 @@ public class DefaultUSwapSubProvider: USwapSubProvider {
             throw SwapError.unsupportedTokenOut
         }
 
+        let routeReplay = (input.multiSwapQuote as? USwapRateResult.Carrying)?.replay as? USwapRouteReplay
+        let initialRules = routeReplay?.addressRules
+        let sessionId = routeReplay?.sessionId
+
+        // Enforce transparent/TEX ZEC destination rules proactively for custom recipients even
+        // before hitting `/v3/preview` (or when `/v3/rate` omitted `addressRules`).
+        if input.tokenOut.blockchainType == .zcash, let recipient = input.recipient {
+            try Self.validateZcashDestination(
+                recipient,
+                providerId: info.id,
+                tokenIn: input.tokenIn,
+                tokenOut: input.tokenOut,
+                addressRules: initialRules
+            )
+        }
+
         let request = try await commitRequestBuilder.build(
             sellAsset: assetIn,
             buyAsset: assetOut,
@@ -91,20 +129,125 @@ public class DefaultUSwapSubProvider: USwapSubProvider {
             tokenIn: input.tokenIn,
             tokenOut: input.tokenOut,
             recipient: input.recipient,
-            transactionSettings: input.transactionSettings
+            transactionSettings: input.transactionSettings,
+            addressRules: initialRules,
+            sessionId: sessionId
         )
-        let response = try await api.preview(request)
 
-        return USwapPreviewResult(
-            response: response,
-            refundAddress: request.refundAddress,
-            destinationAddress: request.destinationAddress
-        )
+        do {
+            let response = try await api.preview(request)
+
+            // TC Aggregator v3 (#5 §8 #5): /v3/preview may return 200 carrying `addressRules`
+            // (log-only rollout) OR omit `addressRules` entirely. Enforce ZEC destination rules
+            // client-side using server `addressRules.destination` when present, falling back to
+            // provider policy (e.g. THORCHAIN transparent/TEX only): refuse a non-transparent
+            // custom recipient, or re-preview once with our transparent wallet address if
+            // own-wallet resolution sent a unified address.
+            if input.tokenOut.blockchainType == .zcash,
+               let destinationRule = Self.effectiveZcashDestinationRule(
+                   providerId: info.id,
+                   tokenIn: input.tokenIn,
+                   addressRules: response.addressRules
+               ),
+               !Self.isAllowedZcashDestination(request.destinationAddress, rule: destinationRule)
+            {
+                if input.recipient != nil {
+                    throw BaseThorChainMultiSwapProvider.SwapError.transparentZcashRequired
+                }
+
+                let retryRules = response.addressRules ?? USwapMultiSwapApi.AddressRules(destination: destinationRule)
+                let retryRequest = try await commitRequestBuilder.build(
+                    sellAsset: assetIn,
+                    buyAsset: assetOut,
+                    sellAmount: input.amountIn,
+                    slippage: input.slippage,
+                    tokenIn: input.tokenIn,
+                    tokenOut: input.tokenOut,
+                    recipient: nil,
+                    transactionSettings: input.transactionSettings,
+                    addressRules: retryRules,
+                    sessionId: sessionId
+                )
+
+                guard Self.isAllowedZcashDestination(retryRequest.destinationAddress, rule: destinationRule) else {
+                    throw BaseThorChainMultiSwapProvider.SwapError.transparentZcashRequired
+                }
+
+                let retryResponse = try await api.preview(retryRequest)
+                return USwapPreviewResult(
+                    response: retryResponse,
+                    refundAddress: retryRequest.refundAddress,
+                    destinationAddress: retryRequest.destinationAddress
+                )
+            }
+
+            return USwapPreviewResult(
+                response: response,
+                refundAddress: request.refundAddress,
+                destinationAddress: request.destinationAddress
+            )
+        } catch {
+            if error is BaseThorChainMultiSwapProvider.SwapError {
+                throw error
+            }
+            if USwapMultiSwapApi.isAddressBlacklisted(error) {
+                throw USwapMultiSwapProvider.SwapError.addressBlacklisted
+            }
+
+            // TC Aggregator v3 ZEC `addressRules` 400 rollout (#5 §3B):
+            // if the server rejected our wallet-selected address and supplied `addressRules`,
+            // re-resolve using the server's rules and retry once. If an external ZEC recipient
+            // violates a transparent-only destination rule, surface the transparent ZEC error.
+            if let rulesError = USwapMultiSwapApi.addressRulesError(networkError: error) {
+                let destinationDisallowed = rulesError.addressRules.destination.map {
+                    !Self.isAllowedZcashDestination(request.destinationAddress, rule: $0)
+                } ?? false
+                if input.tokenOut.blockchainType == .zcash,
+                   input.recipient != nil,
+                   rulesError.field == "destinationAddress" || destinationDisallowed
+                {
+                    throw BaseThorChainMultiSwapProvider.SwapError.transparentZcashRequired
+                }
+
+                let retryRequest = try await commitRequestBuilder.build(
+                    sellAsset: assetIn,
+                    buyAsset: assetOut,
+                    sellAmount: input.amountIn,
+                    slippage: input.slippage,
+                    tokenIn: input.tokenIn,
+                    tokenOut: input.tokenOut,
+                    recipient: input.recipient,
+                    transactionSettings: input.transactionSettings,
+                    addressRules: rulesError.addressRules,
+                    sessionId: sessionId
+                )
+
+                do {
+                    let response = try await api.preview(retryRequest)
+                    return USwapPreviewResult(
+                        response: response,
+                        refundAddress: retryRequest.refundAddress,
+                        destinationAddress: retryRequest.destinationAddress
+                    )
+                } catch {
+                    if USwapMultiSwapApi.isAddressBlacklisted(error) {
+                        throw USwapMultiSwapProvider.SwapError.addressBlacklisted
+                    }
+                    throw error
+                }
+            }
+
+            throw error
+        }
     }
 
     public func commit(previewToken: String) async throws -> USwapMultiSwapApi.CommitResponse {
+        try await commit(previewToken: previewToken, sessionId: nil)
+    }
+
+    public func commit(previewToken: String, sessionId: String?) async throws -> USwapMultiSwapApi.CommitResponse {
         do {
-            return try await api.commit(.init(previewToken: previewToken))
+            return try await api.commit(.init(previewToken: previewToken, sessionId: sessionId))
         } catch {
             if error is CancellationError {
                 throw error
@@ -114,7 +257,11 @@ public class DefaultUSwapSubProvider: USwapSubProvider {
     }
 
     public func reportSigned(uuid: String, inboundTxHash: String) async throws {
-        _ = try await api.signed(.init(uuid: uuid, inboundTxHash: inboundTxHash))
+        try await reportSigned(uuid: uuid, inboundTxHash: inboundTxHash, sessionId: nil)
+    }
+
+    public func reportSigned(uuid: String, inboundTxHash: String, sessionId: String?) async throws {
+        _ = try await api.signed(.init(uuid: uuid, inboundTxHash: inboundTxHash, sessionId: sessionId))
     }
 
     public func splitRate(tokenIn: Token, tokenOut: Token, amountIn: Decimal, percents: [Int]) async throws -> USwapMultiSwapApi.SplitRoute {
@@ -196,7 +343,12 @@ public class DefaultUSwapSubProvider: USwapSubProvider {
             ? .split(splitUuid: swap.providerSwapId, inboundTxHash: swap.txHash)
             : .swap(uuid: swap.providerSwapId, inboundTxHash: swap.txHash)
 
-        return try await tracker.track(swap: swap, request: request)
+        return try await tracker.track(
+            swap: swap,
+            request: request,
+            expectedFromAsset: asset(token: swap.tokenIn) ?? swap.fromAsset,
+            expectedToAsset: asset(token: swap.tokenOut) ?? swap.toAsset
+        )
     }
 
     func asset(token: Token) -> String? {
@@ -205,6 +357,82 @@ public class DefaultUSwapSubProvider: USwapSubProvider {
 }
 
 extension DefaultUSwapSubProvider {
+    static func fallbackZcashDestinationRule(
+        providerId: String,
+        tokenIn: Token
+    ) -> USwapMultiSwapApi.AddressRules.FieldRule? {
+        guard !MultiSwapProviderManager.deliversShieldedZcash(
+            providerId: providerId,
+            tokenIn: tokenIn,
+            addressRules: nil
+        ) else {
+            return nil
+        }
+
+        let allowsTex: Bool = switch providerId.uppercased() {
+        case USwapProviderInfo.thorChain.id, "THORCHAIN_MEMOLESS", USwapProviderInfo.maya.id:
+            true
+        default:
+            false
+        }
+
+        return USwapMultiSwapApi.AddressRules.FieldRule(
+            unified: nil,
+            transparent: true,
+            tex: allowsTex
+        )
+    }
+
+    static func effectiveZcashDestinationRule(
+        providerId: String,
+        tokenIn: Token,
+        addressRules: USwapMultiSwapApi.AddressRules?
+    ) -> USwapMultiSwapApi.AddressRules.FieldRule? {
+        addressRules?.destination ?? fallbackZcashDestinationRule(providerId: providerId, tokenIn: tokenIn)
+    }
+
+    static func validateZcashDestination(
+        _ destination: String,
+        providerId: String,
+        tokenIn: Token,
+        tokenOut: Token,
+        addressRules: USwapMultiSwapApi.AddressRules?
+    ) throws {
+        guard tokenOut.blockchainType == .zcash,
+              let rule = effectiveZcashDestinationRule(
+                  providerId: providerId,
+                  tokenIn: tokenIn,
+                  addressRules: addressRules
+              )
+        else {
+            return
+        }
+
+        guard isAllowedZcashDestination(destination, rule: rule) else {
+            throw BaseThorChainMultiSwapProvider.SwapError.transparentZcashRequired
+        }
+    }
+
+    static func isAllowedZcashDestination(_ destination: String, rule: USwapMultiSwapApi.AddressRules.FieldRule) -> Bool {
+        let lower = destination.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else {
+            return false
+        }
+        if lower.hasPrefix("t1") || lower.hasPrefix("t3") {
+            return rule.transparent != false
+        }
+        if lower.hasPrefix("tex1") {
+            return rule.tex == true
+        }
+        if lower.hasPrefix("u1") {
+            return rule.prefersUnified
+        }
+        if lower.hasPrefix("zs1") {
+            return rule.unified?.receivers.contains { $0.caseInsensitiveCompare("sapling") == .orderedSame } ?? false
+        }
+        return false
+    }
+
     enum SwapError: Error {
         case unsupportedTokenIn
         case unsupportedTokenOut

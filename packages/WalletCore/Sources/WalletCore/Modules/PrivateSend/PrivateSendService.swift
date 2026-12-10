@@ -66,10 +66,11 @@ public final class PrivateSendService {
         // fallback. With a single candidate there is nothing to select between, so the round trip is
         // pure latency on the screen where the user is already waiting. The fan-out is not removed —
         // it runs again the moment a second confidential provider maps this token.
+        let sessionId = UUID().uuidString
         var route: Route?
 
         if providerIds.count > 1 {
-            route = try await bestRoute(token: token, amount: request.amount)
+            route = try await bestRoute(token: token, amount: request.amount, sessionId: sessionId)
         }
 
         let providerId = route?.quote.providerId ?? providerIds[0]
@@ -100,7 +101,8 @@ public final class PrivateSendService {
             // Omitted deliberately: optional for transfer providers, and handing the provider the
             // sender's address defeats the point of a private send.
             sourceAddress: nil,
-            refundAddress: refundAddress
+            refundAddress: refundAddress,
+            sessionId: sessionId
             // No `networkFee`: the deposit is a plain transfer built and priced locally.
         )
 
@@ -187,7 +189,8 @@ public final class PrivateSendService {
             refundAddress: refundAddress,
             // Nil is acceptable: PrivateSendData simply omits the "arrives in" row.
             estimatedTime: response.estimatedTime ?? route?.quote.estimatedTime,
-            previewedAt: Date()
+            previewedAt: Date(),
+            sessionId: sessionId
         )
     }
 
@@ -201,7 +204,7 @@ public final class PrivateSendService {
         let commit: USwapMultiSwapApi.CommitResponse
 
         do {
-            commit = try await api.commit(.init(previewToken: preview.previewToken))
+            commit = try await api.commit(.init(previewToken: preview.previewToken, sessionId: preview.sessionId))
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -219,10 +222,9 @@ public final class PrivateSendService {
             throw PrivateSendError.unsupportedExecution
         }
 
-        // `execution.chain` is sometimes a chain id ("56") and sometimes a name ("bsc"), so only a
-        // recognised chain that resolves to a *different* blockchain is treated as a mismatch. An
-        // unrecognised string is not evidence of disagreement.
-        if let executionBlockchainType = USwapAssetRepository.blockchainTypeMap[chain], executionBlockchainType != preview.request.token.blockchainType {
+        // TC Aggregator v3 `execution.chain` uses chain codes ("ETH", "BTC", "SOL", …), while
+        // legacy payloads may send chain IDs ("1", "bitcoin"). Resolve both forms.
+        if let executionBlockchainType = USwapAssetRepository.blockchainType(forChain: chain), executionBlockchainType != preview.request.token.blockchainType {
             throw PrivateSendError.chainMismatch
         }
 
@@ -279,8 +281,8 @@ public final class PrivateSendService {
 
     // Reports the broadcast hash to the backend. Best-effort for the caller: /v3/track carries the
     // hash as a fallback.
-    public func reportSigned(uuid: String, inboundTxHash: String) async throws {
-        _ = try await api.signed(.init(uuid: uuid, inboundTxHash: inboundTxHash))
+    public func reportSigned(uuid: String, inboundTxHash: String, sessionId: String? = nil) async throws {
+        _ = try await api.signed(.init(uuid: uuid, inboundTxHash: inboundTxHash, sessionId: sessionId))
     }
 }
 
@@ -290,7 +292,7 @@ private extension PrivateSendService {
         let asset: String
     }
 
-    func bestRoute(token: Token, amount: Decimal) async throws -> Route {
+    func bestRoute(token: Token, amount: Decimal, sessionId: String? = nil) async throws -> Route {
         let providerIds = supportedProviderIds(token: token)
 
         guard !providerIds.isEmpty else {
@@ -312,7 +314,8 @@ private extension PrivateSendService {
             amount: .buy(amount),
             slippage: MultiSwapSlippage.default,
             chainId: builder.chainId(token: token),
-            providerIds: providerIds
+            providerIds: providerIds,
+            sessionId: sessionId
         )
 
         let result: USwapMultiSwapApi.RateResult
@@ -323,12 +326,14 @@ private extension PrivateSendService {
             throw Self.reason(networkError: error)
         }
 
-        // Every route delivers the identical requested output, so the cheapest deposit wins.
-        let candidates = result.quotes.filter { $0.sellAmount != nil }
-
-        guard let best = candidates.min(by: { ($0.sellAmount ?? 0) < ($1.sellAmount ?? 0) }), let sellAmount = best.sellAmount else {
-            // No routes and nothing recognisable in providerErrors still means no route.
-            throw Self.reason(providerErrors: result.providerErrors) ?? .noRoute
+        guard let best = Self.cheapestRoute(quotes: result.quotes, providerIds: providerIds),
+              let sellAmount = best.sellAmount
+        else {
+            // No routes and nothing recognisable in providerErrors still means no route. Only the
+            // eligible venues' errors count (plus unattributed server errors with empty providerId).
+            let allowedIds = Set(providerIds.map { $0.uppercased() })
+            let eligibleErrors = result.providerErrors.filter { $0.providerId.isEmpty || allowedIds.contains($0.providerId.uppercased()) }
+            throw Self.reason(providerErrors: eligibleErrors) ?? .noRoute
         }
 
         if let minBuyAmount = best.minBuyAmount, minBuyAmount != best.expectedBuyAmount {
@@ -352,26 +357,55 @@ private extension PrivateSendService {
         return Route(quote: quote, asset: asset)
     }
 
+    static func nonEmpty(_ string: String?) -> String? {
+        string.flatMap { $0.isEmpty ? nil : $0 }
+    }
+}
+
+extension PrivateSendService {
+    /// Picks the eligible exact-output route with the lowest `exactOutputCost` (`expectedSellAmount`
+    /// when positive, else `sellAmount`), ignoring routes without a positive `sellAmount`.
+    static func cheapestRoute(quotes: [USwapMultiSwapApi.RateQuote], providerIds: [String]) -> USwapMultiSwapApi.RateQuote? {
+        let allowedIds = Set(providerIds.map { $0.uppercased() })
+        return quotes
+            .filter { ($0.sellAmount ?? 0) > 0 && ($0.providerId.isEmpty || allowedIds.contains($0.providerId.uppercased())) }
+            .min { ($0.exactOutputCost ?? .greatestFiniteMagnitude) < ($1.exactOutputCost ?? .greatestFiniteMagnitude) }
+    }
+
     // The one mapping from provider errors to authored reasons, shared by every surface that produces
     // them: the `providerErrors` array of a /v3/rate envelope and the single error body of a failed
     // /v3/preview or /v3/commit. Returns nil when nothing in the errors is recognisable, so each
     // caller can decide its own fallback (`.noRoute` for an empty rate response, the HTTP status for a failed preview)
     // instead of a second copy of this logic drifting from the first.
     static func reason(providerErrors: [USwapMultiSwapApi.ProviderError]) -> PrivateSendUnavailableReason? {
+        if providerErrors.contains(where: { $0.errorCode == USwapMultiSwapApi.addressBlacklistedErrorCode }) {
+            return .addressBlacklisted
+        }
+
+        let minimumCodes: Set<String> = ["amountOutOfRange", "amountTooSmall"]
         let minimums = providerErrors
-            .filter { $0.errorCode == "amountOutOfRange" }
+            .filter { $0.errorCode.map(minimumCodes.contains) ?? false }
             .compactMap(\.minimumAmount)
 
         if let minimum = minimums.min() {
             return .belowMinimum(amount: minimum)
         }
 
+        let maximumCodes: Set<String> = ["amountOutOfRange", "amountTooBig"]
         let maximums = providerErrors
-            .filter { $0.errorCode == "amountOutOfRange" }
+            .filter { $0.errorCode.map(maximumCodes.contains) ?? false }
             .compactMap(\.maximumAmount)
 
         if let maximum = maximums.max() {
             return .aboveMaximum(amount: maximum)
+        }
+
+        if providerErrors.contains(where: { $0.errorCode == "providerSuspended" || $0.errorCode == "assetSuspended" }) {
+            return .providerSuspended
+        }
+
+        if providerErrors.contains(where: { $0.errorCode == "rateExpired" }) {
+            return .previewExpired
         }
 
         let exactOutputDeclined = providerErrors.contains {
@@ -382,20 +416,17 @@ private extension PrivateSendService {
             return .exactOutputUnsupported
         }
 
-        // An amountOutOfRange that carries no figures (API.txt §4 line 358 shows exactly that shape on
-        // a failed preview) is still a route-level refusal, and "no private route for this token and amount"
-        // is honest about it. Anything else is not ours to interpret.
-        let routeLevelCodes: Set<String> = ["amountOutOfRange", "routeNotFound"]
+        let routeLevelCodes: Set<String> = ["amountOutOfRange", "amountTooSmall", "amountTooBig", "routeNotFound", "fixedRateUnavailable"]
         let recognised = providerErrors.contains { providerError in providerError.errorCode.map(routeLevelCodes.contains) ?? false }
 
         return recognised ? .noRoute : nil
     }
 
-    static func nonEmpty(_ string: String?) -> String? {
-        string.flatMap { $0.isEmpty ? nil : $0 }
-    }
-
     static func reason(networkError: Error) -> PrivateSendUnavailableReason {
+        if USwapMultiSwapApi.isAddressBlacklisted(networkError) {
+            return .addressBlacklisted
+        }
+
         // A failed /v3/commit: the server's discriminator first (the price moved / the token is stale),
         // then the provider refusal it may carry (same fields as a /v3/rate providerError), then the
         // HTTP status. Anything else is a refusal with no authored reason beyond "could not start".
@@ -416,26 +447,32 @@ private extension PrivateSendService {
             return commitError.httpStatus == 503 ? .providerSuspended : .commitRejected
         }
 
-        guard let responseError = networkError as? NetworkManager.ResponseError else {
+        guard let statusCode = USwapMultiSwapApi.httpStatusCode(from: networkError) else {
             // No HTTP response at all: a transport failure.
             return .networkError(networkError)
         }
 
-        if responseError.statusCode == 503 {
+        if statusCode == 503 {
             return .providerSuspended
         }
 
-        // A failed /v3/preview answers with the provider error as its body, carrying the same
-        // minimumAmount / maximumAmount / errorCode fields /v3/rate reports in `providerErrors`. Only
-        // those parsed fields are read — the body itself is never interpolated into anything the user
-        // sees, because `NetworkManager.ResponseError.errorDescription` *is* the pretty-printed body.
+        if statusCode == 409 {
+            return .previewExpired
+        }
+
+        // Handle 404 { "providerErrors": [...] } from POST /v3/rate as well as single-error preview bodies.
+        let rateErrors = USwapMultiSwapApi.rateProviderErrors(json: USwapMultiSwapApi.responseJson(from: networkError))
+        if !rateErrors.isEmpty, let reason = reason(providerErrors: rateErrors) {
+            return reason
+        }
+
         if let providerError = USwapMultiSwapApi.providerError(networkError: networkError),
            let reason = reason(providerErrors: [providerError])
         {
             return reason
         }
 
-        if responseError.statusCode == 404 {
+        if statusCode == 404 {
             return .noRoute
         }
 

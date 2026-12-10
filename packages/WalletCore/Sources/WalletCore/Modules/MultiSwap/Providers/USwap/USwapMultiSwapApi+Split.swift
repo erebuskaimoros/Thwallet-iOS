@@ -7,12 +7,12 @@ import ObjectMapper
 // transfer, the preview token) keeps its meaning.
 extension USwapMultiSwapApi {
     func splitRate(_ request: SplitRequest) async throws -> SplitRateResult {
-        let response: SplitRateResponseMapping = try await networkManager.fetch(
-            url: endpoint("split/rate"),
+        let response: SplitRateResponseMapping = try await fetchObject(
+            path: "split/rate",
             method: .post,
             parameters: request.parameters,
             encoding: JSONEncoding.default,
-            headers: headers
+            maxRetries: 2
         )
 
         return SplitRateResult(
@@ -24,45 +24,66 @@ extension USwapMultiSwapApi {
     // No side effects: the split route with a `previewToken` and a `stubDepositAddress` for the fee
     // estimate. A split preview never carries an execution.
     func splitPreview(_ request: SplitRequest) async throws -> SplitRoute {
-        let response: SplitRouteMapping = try await networkManager.fetch(
-            url: endpoint("split/preview"),
+        let response: SplitRouteMapping = try await fetchObject(
+            path: "split/preview",
             method: .post,
             parameters: request.parameters,
             encoding: JSONEncoding.default,
-            headers: headers
+            maxRetries: 2
         )
 
         return response.route
     }
 
-    // Creates the split order. Failures follow `commit(_:)`: a non-2xx is rethrown as the raw network
-    // error, a 2xx that is not `ok` or carries no `splitUuid` throws `CommitError` directly.
+    // Creates the split order. Failures follow `commit(_:)`: retry idempotently on 409 `in_progress`
+    // and 502 with the same `previewToken`.
     func splitCommit(_ request: CommitRequest) async throws -> SplitCommitResponse {
-        let response: SplitCommitResponseMapping = try await networkManager.fetch(
-            url: endpoint("split/commit"),
-            method: .post,
-            parameters: ["previewToken": request.previewToken],
-            encoding: JSONEncoding.default,
-            headers: headers
-        )
+        let maxAttempts = 4
 
-        let commit = response.response
+        for attempt in 0 ..< maxAttempts {
+            try Task.checkCancellation()
 
-        guard commit.status == "ok", let splitUuid = commit.splitUuid, !splitUuid.isEmpty else {
-            throw CommitError(httpStatus: nil, status: commit.status, reason: nil, providerError: nil)
+            do {
+                let response: SplitCommitResponseMapping = try await fetchObject(
+                    path: "split/commit",
+                    method: .post,
+                    parameters: ["previewToken": request.previewToken],
+                    encoding: JSONEncoding.default,
+                    sessionId: request.sessionId,
+                    maxRetries: 0
+                )
+
+                let commit = response.response
+
+                guard commit.status == "ok", let splitUuid = commit.splitUuid, !splitUuid.isEmpty else {
+                    throw CommitError(httpStatus: nil, status: commit.status, reason: nil, providerError: nil)
+                }
+
+                return commit
+            } catch {
+                if error is CancellationError || error.isExplicitlyCancelled {
+                    throw error
+                }
+                if Self.isRetryableCommitError(error), attempt + 1 < maxAttempts {
+                    let delay = Self.backoffDelay(attempt: attempt)
+                    try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                    continue
+                }
+                throw error
+            }
         }
 
-        return commit
+        throw CommitError(httpStatus: nil, status: nil, reason: nil, providerError: nil)
     }
 
     // Reports the inbound tx hash for every output of the split
     func splitSigned(splitUuid: String, inboundTxHash: String) async throws {
-        let _: SplitSignedResponseMapping = try await networkManager.fetch(
-            url: endpoint("split/signed"),
+        let _: SplitSignedResponseMapping = try await fetchObject(
+            path: "split/signed",
             method: .post,
             parameters: ["splitUuid": splitUuid, "inboundTxHash": inboundTxHash],
             encoding: JSONEncoding.default,
-            headers: headers
+            maxRetries: 3
         )
     }
 }

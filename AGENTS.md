@@ -53,17 +53,23 @@
 
 ## Build and test
 
-Use a full supported Xcode installation and the checked-in Swift package
-manifests.
+Use a full supported Xcode installation (CI uses Xcode 26.4 on `macos-26`) and
+the checked-in Swift package manifests.
 
 ```bash
 xcodebuild -workspace Wallet.xcworkspace -scheme Development \
   -destination 'platform=iOS Simulator,name=iPhone 16' build
 xcodebuild -workspace Wallet.xcworkspace -scheme Development \
   -destination 'platform=iOS Simulator,name=iPhone 16' test
-swift test --package-path packages/WalletCore
 ```
 
+- `packages/WalletCore` is an iOS-only library target with no SwiftPM test
+  target; all unit tests live in the Xcode `AppTests` target (`Development`
+  scheme).
+- On macOS hosts with only Command Line Tools (no `Xcode.app`), verify syntax
+  with `swiftc -parse` locally and run the full build/test suite via GitHub
+  Actions CI with an explicit fork repo flag (so `gh` does not infer upstream):
+  `gh workflow run ci.yml -R erebuskaimoros/Thwallet-iOS --ref <branch>`.
 - Select an installed simulator when the example destination is unavailable.
 - Add unit tests for chain logic and integration tests for persistence,
   transaction construction, signing, and process-recovery paths.

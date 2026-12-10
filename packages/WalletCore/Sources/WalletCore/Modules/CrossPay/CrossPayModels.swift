@@ -36,6 +36,7 @@ public struct CrossPayPreview {
     public let refundAddress: String // non-optional: the buffer refund lands here
     public let estimatedTime: TimeInterval?
     public let previewedAt: Date
+    public let sessionId: String?
 
     public init(
         request: CrossPayRequest,
@@ -46,7 +47,8 @@ public struct CrossPayPreview {
         stubDepositAddress: String,
         refundAddress: String,
         estimatedTime: TimeInterval?,
-        previewedAt: Date
+        previewedAt: Date,
+        sessionId: String? = nil
     ) {
         self.request = request
         self.previewToken = previewToken
@@ -57,6 +59,7 @@ public struct CrossPayPreview {
         self.refundAddress = refundAddress
         self.estimatedTime = estimatedTime
         self.previewedAt = previewedAt
+        self.sessionId = sessionId
     }
 
     // No cross-asset fee figure: subtracting a tokenOut quantity from a tokenIn one is meaningless.
@@ -77,6 +80,7 @@ public struct CrossPayOrder {
     public let providerSwapId: String
     public let refundAddress: String // non-optional: the buffer refund lands here
     public let estimatedTime: TimeInterval?
+    public let sessionId: String?
 
     public init(
         request: CrossPayRequest,
@@ -88,7 +92,8 @@ public struct CrossPayOrder {
         attachment: USwapMultiSwapApi.Attachment?,
         providerSwapId: String,
         refundAddress: String,
-        estimatedTime: TimeInterval?
+        estimatedTime: TimeInterval?,
+        sessionId: String? = nil
     ) {
         self.request = request
         self.depositAmount = depositAmount
@@ -100,6 +105,7 @@ public struct CrossPayOrder {
         self.providerSwapId = providerSwapId
         self.refundAddress = refundAddress
         self.estimatedTime = estimatedTime
+        self.sessionId = sessionId
     }
 
     // Everything the commit does not restate is carried over from the preview the user confirmed.
@@ -121,7 +127,8 @@ public struct CrossPayOrder {
             attachment: attachment,
             providerSwapId: providerSwapId,
             refundAddress: preview.refundAddress,
-            estimatedTime: preview.estimatedTime
+            estimatedTime: preview.estimatedTime,
+            sessionId: preview.sessionId
         )
     }
 }
@@ -134,6 +141,7 @@ public enum CrossPayError: Error {
     case aboveMaximum(amount: Decimal, token: Token)
     case noRoute
     case providerSuspended
+    case addressBlacklisted
     case networkError(Error)
     case commitFailed
     // /v3/commit refusals, by the server's discriminator. Toasted by the handler on a refused commit
@@ -159,6 +167,8 @@ extension CrossPayError: UserFacingError {
             return "cross_pay.error.no_route".localized
         case .providerSuspended:
             return "cross_pay.error.provider_suspended".localized
+        case .addressBlacklisted:
+            return "swap.error.address_blacklisted".localized
         case .networkError:
             // Not surfaced: transport errors name hosts and provider ids.
             return "cross_pay.error.network".localized

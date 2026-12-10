@@ -180,6 +180,7 @@ public class Core {
 
     public let swapAssetStorage: SwapAssetStorage
     public let confidentialProviderStorage: ConfidentialProviderStorage
+    public let uSwapApi: USwapMultiSwapApi
     let swapProviderManager: MultiSwapProviderManager
     public let swapProviderInfoManager: SwapProviderInfoManager
     public let swapHistoryManager: SwapHistoryManager
@@ -561,8 +562,9 @@ public class Core {
 
         swapAssetStorage = SwapAssetStorage(dbPool: dbPool)
         confidentialProviderStorage = ConfidentialProviderStorage(dbPool: dbPool)
-        swapProviderManager = MultiSwapProviderManager(storage: SwapProviderStorage(dbPool: dbPool), networkManager: networkManager, apiKey: AppConfig.uswapApiKey)
-        swapProviderInfoManager = SwapProviderInfoManager(networkManager: networkManager, apiKey: AppConfig.uswapApiKey)
+        uSwapApi = SwapProviderResolver.uSwapApi(networkManager: networkManager)
+        swapProviderManager = MultiSwapProviderManager(storage: SwapProviderStorage(dbPool: dbPool), api: uSwapApi)
+        swapProviderInfoManager = SwapProviderInfoManager(api: uSwapApi)
 
         createPasskeyAccountService = CreatePasskeyAccountService(
             accountFactory: accountFactory,

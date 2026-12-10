@@ -26,7 +26,7 @@ public extension AppEnvironment {
 
         static let dev = Config(
             marketApiUrl: "https://api-dev.blocksdecoded.com",
-            swapApiUrl: "https://swap-dev.unstoppable.money/api",
+            swapApiUrl: "https://api.thorchain.org",
             referralAppServerUrl: "https://dev-be.unstoppable.money/api",
             showBuildNumber: true,
             showDevTools: true
@@ -34,7 +34,7 @@ public extension AppEnvironment {
 
         static let prod = Config(
             marketApiUrl: "https://api.blocksdecoded.com",
-            swapApiUrl: "https://swap-api.unstoppable.money",
+            swapApiUrl: "https://api.thorchain.org",
             referralAppServerUrl: "https://be.unstoppable.money/api",
             showBuildNumber: false,
             showDevTools: false

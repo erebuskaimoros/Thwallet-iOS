@@ -7,13 +7,15 @@ enum ThorChainAffiliatePolicy {
 }
 
 class ThorChainMultiSwapProvider: BaseThorChainMultiSwapProvider {
-    // Shared with USwapProviderInfo.thorChain: history, suspensions and the /v3/providers list all
-    // key THORChain by this id, and SwapProviderResolver maps it to this native provider.
+    // Shared with USwapProviderInfo.thorChain: active swaps route through the TC Aggregator v3
+    // (`USwapMultiSwapProvider`), while legacy direct THORNode rows (`providerSwapId == nil`)
+    // fall back to `ThorNodeSwapTracker` using `defaultBaseUrl`.
     static let id = "THORCHAIN"
     static let name = "THORChain"
+    static let defaultBaseUrl = "https://gateway.liquify.com/chain/thorchain_api/thorchain"
 
     override var baseUrl: String {
-        "https://gateway.liquify.com/chain/thorchain_api/thorchain"
+        Self.defaultBaseUrl
     }
 
     override var securedAssetsSupported: Bool { true }

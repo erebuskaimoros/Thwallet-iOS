@@ -122,12 +122,16 @@ extension MultiSwapSendHandler: ISendHandler {
                     return
                 }
 
-                // Only vault-settled providers (per their /v3/providers executionType) deliver ZEC to
-                // shielded/unified receivers, and only when the sell chain's memo can name one (an
-                // OP_RETURN cannot) — every other route needs a transparent recipient (CEX routes
-                // reject shielded ones at order creation), matching the restriction on the
-                // pre-confirmation recipient page.
-                let deliversShielded = Core.shared.swapProviderManager.deliversShieldedZcash(providerId: provider.id, tokenIn: tokenIn)
+                // Obey route-level `addressRules.destination` (from /v3/rate replay) when present,
+                // falling back to provider capability policy (THORCHAIN / HOUDINI_PRIVATE are
+                // transparent-only; MAYACHAIN supports unified unless sell chain rides OP_RETURN;
+                // NEAR supports unified Orchard|transparent).
+                let routeReplay = (multiSwapQuote as? USwapRateResult.Carrying)?.replay as? USwapRouteReplay
+                let deliversShielded = Core.shared.swapProviderManager.deliversShieldedZcash(
+                    providerId: provider.id,
+                    tokenIn: tokenIn,
+                    addressRules: routeReplay?.addressRules
+                )
                 let parserFilter: AddressParserFactory.ParserFilter? = tokenOut.blockchainType == .zcash && !deliversShielded ? .zCashTransparentOnly : nil
 
                 Coordinator.shared.present { _ in
@@ -259,7 +263,7 @@ extension MultiSwapSendHandler: ISendHandler {
             status: .pending,
             tokenIn: tokenIn,
             tokenOut: tokenOut,
-            amountIn: amountIn,
+            amountIn: commitment.amountIn ?? amountIn,
             amountOut: quote.amountOut,
             recipient: quote.recipient,
             toAddress: quote.recipient ?? quote.toAddress,
@@ -281,13 +285,17 @@ extension MultiSwapSendHandler: ISendHandler {
     // What the toast says when the order could not be created: the server's discriminator when it
     // names one, a generic line otherwise (server-supplied text is never shown verbatim).
     static func commitFailureMessage(_ error: Error) -> String {
+        if USwapMultiSwapApi.isAddressBlacklisted(error) {
+            return "swap.error.address_blacklisted".localized
+        }
+
         switch (error as? USwapMultiSwapApi.CommitError)?.status {
         case "rate_changed":
-            "swap.confirmation.commit.rate_changed".localized
+            return "swap.confirmation.commit.rate_changed".localized
         case "refresh_required":
-            "swap.confirmation.commit.refresh_required".localized
+            return "swap.confirmation.commit.refresh_required".localized
         default:
-            "swap.confirmation.commit.failed".localized
+            return "swap.confirmation.commit.failed".localized
         }
     }
 }

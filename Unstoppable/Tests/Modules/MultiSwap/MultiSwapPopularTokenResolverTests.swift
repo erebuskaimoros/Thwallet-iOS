@@ -156,6 +156,16 @@ struct MultiSwapPopularTokenResolverTests {
         #expect(result.isEmpty)
     }
 
+    @Test func duplicateStableCoinEntriesDoNotCrashOrDuplicate() {
+        var stub = Self.stub()
+        stub.coins.append(FullCoin(coin: Self.usdtCoin, tokens: [Self.usdtEth]))
+
+        let result = MultiSwapPopularTokenResolver.tokens(marketKit: stub, for: Self.eth)
+
+        #expect(result.first?.tokenQuery.id == Self.usdtEth.tokenQuery.id)
+        #expect(Set(ids(result)).count == result.count)
+    }
+
     private func ids(_ tokens: [Token]) -> [String] {
         tokens.map(\.tokenQuery.id)
     }

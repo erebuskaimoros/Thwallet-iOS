@@ -1002,6 +1002,20 @@ public enum StorageMigrator {
             }
         }
 
+        // Switching from Unstoppable's swap backend to api.thorchain.org/v3 invalidates all cached
+        // provider descriptors, token catalogs, and confidential provider rows, and adds `suspended`
+        // and `exactOutput` columns to SwapProviderRecord.
+        migrator.registerMigration("Migrate swap caches to THORChain Aggregator v3") { db in
+            try db.alter(table: SwapProviderRecord.databaseTableName) { t in
+                t.add(column: SwapProviderRecord.Columns.suspended.name, .boolean).notNull().defaults(to: false)
+                t.add(column: SwapProviderRecord.Columns.exactOutput.name, .boolean).notNull().defaults(to: false)
+            }
+            try db.execute(sql: "DELETE FROM \(SwapProviderRecord.databaseTableName)")
+            try db.execute(sql: "DELETE FROM \(SwapAsset.databaseTableName)")
+            try db.execute(sql: "DELETE FROM \(SwapAssetSyncInfo.databaseTableName)")
+            try db.execute(sql: "DELETE FROM \(ConfidentialProviderRecord.databaseTableName)")
+        }
+
         try migrator.migrate(dbPool)
     }
 

@@ -54,7 +54,7 @@ enum ThorChainSwapMemo {
         case .litecoin: prefixes = ["ltc1"]
         case .thorChain: prefixes = ["thor1"]
         case .mayaChain: prefixes = ["maya1"]
-        case .zcash: prefixes = ["u1", "zs1"]
+        case .zcash: prefixes = ["u1", "zs1", "tex1"]
         default: prefixes = []
         }
         if prefixes.contains(where: { actual.lowercased().hasPrefix($0) || expected.lowercased().hasPrefix($0) }) {

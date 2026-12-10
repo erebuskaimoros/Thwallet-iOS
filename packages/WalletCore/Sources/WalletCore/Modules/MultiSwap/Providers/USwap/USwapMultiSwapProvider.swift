@@ -7,6 +7,8 @@ public final class USwapMultiSwapProvider: IMultiSwapProvider {
     private let subProvider: USwapSubProvider
     private let rateQuoteFactory: USwapRateQuoteFactory
     private let finalQuoteFactory: USwapFinalQuoteFactory
+    private let sessionLock = NSLock()
+    private var lastCommittedSessionId: String?
 
     public init(
         subProvider: USwapSubProvider,
@@ -34,13 +36,53 @@ public final class USwapMultiSwapProvider: IMultiSwapProvider {
         subProvider.supports(tokenIn: tokenIn, tokenOut: tokenOut)
     }
 
+    func batchRateKey(tokenIn: Token, tokenOut: Token) -> USwapBatchRateKey? {
+        subProvider.batchRateKey(tokenIn: tokenIn, tokenOut: tokenOut)
+    }
+
+    var batchApi: USwapMultiSwapApi? {
+        subProvider.batchApi
+    }
+
+    func prepareBatchRate(tokenIn: Token, tokenOut: Token) async {
+        await subProvider.prepareBatchRate(tokenIn: tokenIn, tokenOut: tokenOut)
+    }
+
+    func buildQuote(
+        from rateQuote: USwapMultiSwapApi.RateQuote,
+        tokenIn: Token,
+        tokenOut: Token,
+        amountIn: Decimal,
+        sessionId: String?
+    ) async throws -> MultiSwapQuote {
+        let replay = USwapRouteReplay(addressRules: rateQuote.addressRules, sessionId: sessionId)
+        let quote = try await rateQuoteFactory.build(
+            input: .init(
+                tokenIn: tokenIn,
+                tokenOut: tokenOut,
+                amountIn: amountIn,
+                response: rateQuote,
+                replay: replay
+            )
+        )
+
+        quote.activationAsset = StellarActivationHelper.activationRequiredAsset(tokenOut: tokenOut)
+
+        return quote
+    }
+
     public func quote(tokenIn: Token, tokenOut: Token, amountIn: Decimal) async throws -> MultiSwapQuote {
+        try await quote(tokenIn: tokenIn, tokenOut: tokenOut, amountIn: amountIn, sessionId: nil)
+    }
+
+    public func quote(tokenIn: Token, tokenOut: Token, amountIn: Decimal, sessionId: String?) async throws -> MultiSwapQuote {
         let result = try await subProvider.rate(
             input: USwapRateInput(
                 tokenIn: tokenIn,
                 tokenOut: tokenOut,
                 amountIn: amountIn,
-                slippage: MultiSwapSlippage.default
+                slippage: MultiSwapSlippage.default,
+                sessionId: sessionId
             )
         )
 
@@ -91,7 +133,23 @@ public final class USwapMultiSwapProvider: IMultiSwapProvider {
             throw SwapError.missingDestinationAddress
         }
 
-        if case let .thorchainDeposit(_, _, memo, _) = result.response.execution {
+        if tokenOut.blockchainType == .zcash {
+            try DefaultUSwapSubProvider.validateZcashDestination(
+                result.destinationAddress,
+                providerId: subProvider.info.id,
+                tokenIn: tokenIn,
+                tokenOut: tokenOut,
+                addressRules: result.response.addressRules
+            )
+        }
+
+        if Self.requiresThorChainDepositExecution(providerId: subProvider.info.id) {
+            guard case .thorchainDeposit = result.response.execution else {
+                throw SwapError.invalidTransactionData
+            }
+        }
+
+        if case let .thorchainDeposit(_, _, memo, _, _, _, _, _) = result.response.execution {
             try ThorChainSwapMemo.validate(memo, expectedDestination: result.destinationAddress, blockchainType: tokenOut.blockchainType)
         }
 
@@ -128,9 +186,14 @@ public final class USwapMultiSwapProvider: IMultiSwapProvider {
         finalQuote.refundAddress = result.refundAddress
         finalQuote.minAmountOut = result.response.minBuyAmount
         // the stub is never shown as a deposit address
-        if let execution, let instruction = execution.depositInstruction() {
-            finalQuote.setDeposit(address: instruction.address, memo: instruction.attachment?.text)
+        if let execution {
+            if let instruction = execution.depositInstruction() {
+                finalQuote.setDeposit(address: instruction.address, memo: instruction.attachment?.text)
+            } else if case let .thorchainDeposit(_, _, memo, _, _, _, _, _) = execution {
+                finalQuote.setDeposit(address: nil, memo: memo)
+            }
         }
+        let routeReplay = (multiSwapQuote as? USwapRateResult.Carrying)?.replay as? USwapRouteReplay
         finalQuote.providerContext = PreviewContext(
             previewToken: previewToken,
             tokenIn: tokenIn,
@@ -140,7 +203,8 @@ public final class USwapMultiSwapProvider: IMultiSwapProvider {
             transactionSettings: transactionSettings,
             destinationAddress: result.destinationAddress,
             refundAddress: result.refundAddress,
-            response: result.response
+            response: result.response,
+            sessionId: routeReplay?.sessionId
         )
         return finalQuote
     }
@@ -160,10 +224,11 @@ public final class USwapMultiSwapProvider: IMultiSwapProvider {
         // commit has side effects: never create an order from a cancelled task
         try Task.checkCancellation()
 
-        let commit = try await subProvider.commit(previewToken: context.previewToken)
+        let commit = try await subProvider.commit(previewToken: context.previewToken, sessionId: context.sessionId)
 
         // the token is consumed: a second slide on the same quote must re-preview, never re-commit
         finalQuote.providerContext = nil
+        sessionLock.withLock { lastCommittedSessionId = context.sessionId }
 
         guard let uuid = commit.uuid, !uuid.isEmpty else {
             throw SwapError.invalidTransactionData
@@ -177,7 +242,7 @@ public final class USwapMultiSwapProvider: IMultiSwapProvider {
             }
             // Only a transfer is ever accepted at commit: it is rebuilt locally from the deposit
             // address and attachment, never signed from server-supplied transaction data.
-            guard execution.isTransfer else {
+            guard case let .transfer(_, _, committedExecutionAmount, _, _) = execution else {
                 throw SwapError.invalidTransactionData
             }
             // The order's floor can only hold or improve on what the user confirmed.
@@ -185,15 +250,22 @@ public final class USwapMultiSwapProvider: IMultiSwapProvider {
                 throw SwapError.invalidTransactionData
             }
 
-            // The transfer always moves the amount the user saw: the commit's `sellAmount` /
-            // `execution.amount` are not consulted.
+            // Honor the committed transfer amount (`execution.amount` / `commit.sellAmount`) so
+            // transfer protocols that adjust the deposit amount downward (e.g. memoless ref digits
+            // or exact-output buffer adjustments) send the exact expected amount. Refuse any
+            // non-positive amount or any amount exceeding what the user authorized on confirm.
+            let effectiveAmountIn = committedExecutionAmount ?? commit.sellAmount ?? context.amountIn
+            guard effectiveAmountIn > 0, effectiveAmountIn <= context.amountIn else {
+                throw SwapError.invalidTransactionData
+            }
+
             let response = context.response.merging(commit: commit)
             let instruction = execution.depositInstruction()
 
             let quote = try await finalQuoteFactory.build(
                 input: .init(
                     tokenIn: context.tokenIn,
-                    amountIn: context.amountIn,
+                    amountIn: effectiveAmountIn,
                     response: response,
                     providerSwapId: uuid,
                     destinationAddress: context.destinationAddress,
@@ -219,7 +291,7 @@ public final class USwapMultiSwapProvider: IMultiSwapProvider {
             if let instruction {
                 quote.setDeposit(address: instruction.address, memo: instruction.attachment?.text)
             }
-            return SwapCommitment(quote: quote, providerSwapId: uuid)
+            return SwapCommitment(quote: quote, providerSwapId: uuid, amountIn: effectiveAmountIn)
         }
 
         // No execution at commit: only a preview that carried its real execution (signed_transaction,
@@ -236,7 +308,8 @@ public final class USwapMultiSwapProvider: IMultiSwapProvider {
     }
 
     public func reportInboundTxHash(providerSwapId: String, txHash: String) async throws {
-        try await subProvider.reportSigned(uuid: providerSwapId, inboundTxHash: txHash)
+        let sessionId = sessionLock.withLock { lastCommittedSessionId }
+        try await subProvider.reportSigned(uuid: providerSwapId, inboundTxHash: txHash, sessionId: sessionId)
     }
 
     public func validateTrustedProvider(tokenIn: Token, amountIn: Decimal) async throws -> Bool? {
@@ -562,6 +635,7 @@ extension USwapMultiSwapProvider {
         let destinationAddress: String
         let refundAddress: String?
         let response: USwapMultiSwapApi.SwapResponse
+        let sessionId: String?
 
         init(
             previewToken: String,
@@ -572,7 +646,8 @@ extension USwapMultiSwapProvider {
             transactionSettings: TransactionSettings?,
             destinationAddress: String,
             refundAddress: String?,
-            response: USwapMultiSwapApi.SwapResponse
+            response: USwapMultiSwapApi.SwapResponse,
+            sessionId: String? = nil
         ) {
             self.previewToken = previewToken
             self.tokenIn = tokenIn
@@ -583,11 +658,21 @@ extension USwapMultiSwapProvider {
             self.destinationAddress = destinationAddress
             self.refundAddress = refundAddress
             self.response = response
+            self.sessionId = sessionId
         }
     }
 
     static let legTypeNativeSend = "native_send"
     static let legTypeSwap = "swap"
+
+    static func requiresThorChainDepositExecution(providerId: String) -> Bool {
+        switch providerId.uppercased() {
+        case USwapProviderInfo.thorChain.id, USwapProviderInfo.maya.id:
+            true
+        default:
+            false
+        }
+    }
 
     // MEV protection is a property of the route, not the provider: only a server-built signed
     // transaction on a Merkle-supported same-chain EVM pair can be broadcast through the private RPC.
@@ -598,13 +683,14 @@ extension USwapMultiSwapProvider {
         return MerkleTransactionAdapter.allowProtection(blockchainTypeIn: tokenIn.blockchainType, blockchainTypeOut: tokenOut.blockchainType)
     }
 
-    enum SwapError: Error {
+    enum SwapError: Error, Equatable, UserFacingError {
         case unsupportedTokenIn
         case unsupportedTokenOut
         case noRoutes
         case noTransactionData
         case invalidTransactionData
         case missingDestinationAddress
+        case addressBlacklisted
         case noZcashAdapter
         case noTonAdapter
         case noStellarAdapter
@@ -615,6 +701,15 @@ extension USwapMultiSwapProvider {
         case noTronAdapter
         case noEvmAdapter
         case noNearAdapter
+
+        public var errorDescription: String? {
+            switch self {
+            case .addressBlacklisted:
+                return "swap.error.address_blacklisted".localized
+            default:
+                return nil
+            }
+        }
     }
 }
 

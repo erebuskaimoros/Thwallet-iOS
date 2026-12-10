@@ -114,10 +114,6 @@ final class CrossPayPreSendViewModel: BasePreSendViewModel {
         return amount.roundedDown(decimal: tokenOut.decimals)
     }
 
-    override func canConvertFiat(coinPrice: CoinPrice) -> Bool {
-        !coinPrice.expired && coinPrice.value > 0
-    }
-
     override func setAmountIn(percent _: Int) {}
 
     // The amount leaving the wallet is the quoted pay amount, not the typed amount in the receive token.
@@ -247,8 +243,10 @@ private extension CrossPayPreSendViewModel {
     func onAssetsSync() {
         syncSupported()
 
-        // nil too: a token selected before the asset map landed is checked now
-        if quoteState == .loading || quoteState == nil {
+        // nil too: a token selected before the asset map landed is checked now; an "unsupported" read
+        // before the catalog was complete is re-checked against the loaded one, and so is a "no route":
+        // before the provider list syncs no venue has an execution type, so every route is dropped
+        if quoteState == .loading || quoteState == nil || quoteState == .error(.tokenUnsupported) || quoteState == .error(.noRoute) {
             scheduleQuote()
         }
     }

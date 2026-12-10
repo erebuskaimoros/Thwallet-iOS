@@ -37,7 +37,9 @@ public struct Swap: Hashable {
     }
 
     static var pendingStatuses: [Status] {
-        [.notStarted, .signed, .pending, .swapping]
+        // `committing` and `action_required` are non-terminal per TC Aggregator v3 (#5 §3E):
+        // keep polling so paused swaps transition to completed/refunded automatically.
+        [.committing, .notStarted, .signed, .pending, .swapping, .actionRequired]
     }
 
     public init(uid: String, txHash: String?, trackingHandle: String?, accountId: String, providerId: String, status: Status, operation: Operation = .swap, tokenIn: Token, tokenOut: Token, amountIn: Decimal, amountOut: Decimal, recipient: String?, toAddress: String, depositAddress: String?, providerSwapId: String?, sourceAddress: String?, refundAddress: String?, estimatedTime: TimeInterval? = nil, date: Date, fromAsset: String? = nil, toAsset: String? = nil, legs: [Leg]? = nil, outputs: [Output]? = nil, pauseReason: String? = nil) {
@@ -67,7 +69,22 @@ public struct Swap: Hashable {
         self.pauseReason = pauseReason
     }
 
+    public enum PauseReason: String, Codable, Hashable, CaseIterable {
+        case aml
+        case kycRequired = "kyc_required"
+        case frozen
+        case overdueWithFunds = "overdue_with_funds"
+        case providerError = "provider_error"
+        case manualReview = "manual_review"
+    }
+
+    public var parsedPauseReason: PauseReason? {
+        pauseReason.flatMap(PauseReason.init(rawValue:))
+    }
+
     public enum Status: String {
+        // Order commit in flight (non-terminal, TC Aggregator v3)
+        case committing
         case notStarted = "not_started"
         // Inbound tx hash reported, deposit not yet observed (v3)
         case signed
@@ -87,7 +104,7 @@ public struct Swap: Hashable {
 
         var historyTitle: String {
             switch self {
-            case .notStarted, .signed: "swap_history.status.depositing".localized
+            case .committing, .notStarted, .signed: "swap_history.status.depositing".localized
             case .pending, .swapping: "swap_history.status.swapping".localized
             default: title
             }
@@ -95,7 +112,7 @@ public struct Swap: Hashable {
 
         public var isExpected: Bool {
             switch self {
-            case .notStarted, .signed, .pending, .swapping, .completed: true
+            case .committing, .notStarted, .signed, .pending, .swapping, .completed: true
             default: false
             }
         }
@@ -139,6 +156,28 @@ public extension Swap {
         public let txHash: String
         public let fromAsset: String
         public let toAsset: String
+        public let isRefund: Bool?
+        public let pauseReason: String?
+
+        public init(
+            status: Status,
+            type: String,
+            chainId: String,
+            txHash: String,
+            fromAsset: String,
+            toAsset: String,
+            isRefund: Bool? = nil,
+            pauseReason: String? = nil
+        ) {
+            self.status = status
+            self.type = type
+            self.chainId = chainId
+            self.txHash = txHash
+            self.fromAsset = fromAsset
+            self.toAsset = toAsset
+            self.isRefund = isRefund
+            self.pauseReason = pauseReason
+        }
     }
 
     struct Output: Hashable {
@@ -151,6 +190,8 @@ public extension Swap {
     }
 }
 
+/// Every stored column is exported to the clipboard by Swap Info's "Copy Raw Data" (`SwapRawData.text(row:)`).
+/// A column holding sensitive data must be excluded there explicitly.
 struct SwapRecord: Codable {
     let uid: String
     let txHash: String?
@@ -186,6 +227,28 @@ extension SwapRecord {
         let txHash: String
         let fromAsset: String
         let toAsset: String
+        let isRefund: Bool?
+        let pauseReason: String?
+
+        init(
+            status: String,
+            type: String,
+            chainId: String,
+            txHash: String,
+            fromAsset: String,
+            toAsset: String,
+            isRefund: Bool? = nil,
+            pauseReason: String? = nil
+        ) {
+            self.status = status
+            self.type = type
+            self.chainId = chainId
+            self.txHash = txHash
+            self.fromAsset = fromAsset
+            self.toAsset = toAsset
+            self.isRefund = isRefund
+            self.pauseReason = pauseReason
+        }
     }
 
     struct Output: Codable {

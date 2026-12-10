@@ -11,7 +11,7 @@ class ProFeaturesAuthorizationAdapter {
 
     init(networkManager: NetworkManager) {
         self.networkManager = networkManager
-        headers = AppConfig.hsProviderApiKey.flatMap { HTTPHeaders([HTTPHeader(name: "apikey", value: $0)]) }
+        headers = HsApiKey.httpHeaders
     }
 }
 

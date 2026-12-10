@@ -15,6 +15,9 @@ struct MultiSwapView: View {
 
     @FocusState var focusedField: FocusField?
     @State var currentTab: MultiSwapTab = .standard
+    /// The Routes screen stops quoting and is the only such screen that can open while a provider check runs
+    /// (the button is disabled during the check): a dropped check result must not resume quoting under it
+    @State private var routesPresented = false
 
     private var isInputActive: Bool {
         focusedField != nil
@@ -62,6 +65,12 @@ struct MultiSwapView: View {
             }
         }
         .onDisappear {
+            // a check still running when the screen is left (another main tab, or the screen closed) is
+            // dropped: its result would open a confirmation or risk sheet over a screen that isn't shown.
+            // Every screen a result opens is opened after the check has ended, so this never drops one
+            // the user is still waiting on.
+            viewModel.cancelValidation()
+            splitViewModel.cancelValidation()
             viewModel.stopAutoQuoting()
             splitViewModel.stopAutoQuoting()
         }
@@ -110,14 +119,28 @@ struct MultiSwapView: View {
     private func onChange(tab: MultiSwapTab) {
         focusedField = nil
 
+        // the left tab's provider check is dropped: its result would open that tab's confirmation or risk
+        // sheet under the shown tab's header
         switch tab {
         case .standard:
+            splitViewModel.cancelValidation()
             splitViewModel.stopAutoQuoting()
             viewModel.autoQuoteIfRequired()
         case .privateSwap:
+            viewModel.cancelValidation()
             viewModel.stopAutoQuoting()
             resumeSplitQuoting()
         }
+    }
+
+    /// Resumes quoting on the view model a sheet was opened from, only while its tab is still shown:
+    /// a hidden tab's quoting stays stopped (see `onChange(tab:)`)
+    private func resumeQuoting(vm: MultiSwapViewModel) {
+        guard vm === activeViewModel else {
+            return
+        }
+
+        vm.autoQuoteIfRequired()
     }
 
     // `autoQuoteIfRequired` only re-runs an interrupted or expired round: the first entry into the
@@ -160,7 +183,7 @@ struct MultiSwapView: View {
                 vm.syncSpendStep()
             }
         } onDismiss: {
-            vm.autoQuoteIfRequired()
+            resumeQuoting(vm: vm)
         }
     }
 
@@ -185,15 +208,28 @@ struct MultiSwapView: View {
                     }
 
                 } onDismiss: {
-                    activeViewModel.autoQuoteIfRequired()
+                    resumeQuoting(vm: vm)
                 }
             }
         } else {
-            vm.validateAndProceed(
-                onSuccess: { showSwap(vm: vm) },
-                onRiskDetected: { result in showRiskBottomSheet(result, vm: vm) }
-            )
+            validateAndProceed(vm: vm)
         }
+    }
+
+    private func validateAndProceed(vm: MultiSwapViewModel) {
+        vm.validateAndProceed(
+            onSuccess: { quote in showSwap(vm: vm, quote: quote) },
+            onRiskDetected: { result, quote in showRiskBottomSheet(result, vm: vm, quote: quote) },
+            onDiscarded: {
+                // the inputs changed during the check: nothing opens, so quoting resumes here, unless the
+                // Routes screen is open, whose dismissal resumes it
+                guard !routesPresented else {
+                    return
+                }
+
+                resumeQuoting(vm: vm)
+            }
+        )
     }
 
     @ViewBuilder private func quoteList(quote: MultiSwapViewModel.Quote, vm: MultiSwapViewModel) -> some View {
@@ -204,7 +240,7 @@ struct MultiSwapView: View {
                     RightButtonText(text: ComponentText(text: "swap.route".localized, colorStyle: .primary), textStyle: .subhead, icon: "arrow_s_down") {
                         vm.stopAutoQuoting()
 
-                        showSelectProvider()
+                        showSelectProvider(vm: vm)
                     }
                 },
                 right: {
@@ -273,7 +309,9 @@ struct MultiSwapView: View {
         }
     }
 
-    private func showSwap(vm: MultiSwapViewModel) {
+    private func showSwap(vm: MultiSwapViewModel, quote: MultiSwapViewModel.Quote) {
+        vm.confirmationQuote = quote
+
         if vm.shouldShowTerms {
             Coordinator.shared.present { isPresented in
                 SwapTermsView(isPresented: isPresented) {
@@ -284,7 +322,7 @@ struct MultiSwapView: View {
                     }
                 }
             } onDismiss: {
-                activeViewModel.autoQuoteIfRequired()
+                resumeQuoting(vm: vm)
             }
         } else {
             proceedToConfirmation(vm: vm)
@@ -302,7 +340,7 @@ struct MultiSwapView: View {
             return
         }
 
-        guard viewModel.externalRecipientRequired, let tokenOut = viewModel.tokenOut else {
+        guard vm.externalRecipientRequired, let tokenOut = vm.tokenOut else {
             sendPresented = true
             return
         }
@@ -310,21 +348,21 @@ struct MultiSwapView: View {
         Coordinator.shared.present { isPresented in
             MultiSwapExternalRecipientView(
                 token: tokenOut,
-                initialAddress: viewModel.externalRecipient,
+                initialAddress: vm.externalRecipient,
                 isPresented: isPresented
             ) { address in
-                viewModel.setExternalRecipient(address: address)
+                vm.setExternalRecipient(address: address)
 
                 DispatchQueue.main.async {
                     sendPresented = true
                 }
             }
         } onDismiss: {
-            viewModel.autoQuoteIfRequired()
+            resumeQuoting(vm: vm)
         }
     }
 
-    private func showRiskBottomSheet(_ result: MultiSwapViewModel.AmlRiskResult, vm: MultiSwapViewModel) {
+    private func showRiskBottomSheet(_ result: MultiSwapViewModel.AmlRiskResult, vm: MultiSwapViewModel, quote: MultiSwapViewModel.Quote) {
         Coordinator.shared.present(type: .bottomSheet) { isPresented in
             BottomSheetView(
                 items: [
@@ -334,34 +372,40 @@ struct MultiSwapView: View {
                         .init(style: .gray, title: result.buttonTitle) {
                             isPresented.wrappedValue = false
 
-                            onTapResult(result, vm: vm)
+                            onTapResult(result, vm: vm, quote: quote)
                         },
                     ])),
                 ]
             )
         } onDismiss: {
-            activeViewModel.autoQuoteIfRequired()
+            // the retry button starts a new check before the sheet finishes closing: quoting stays stopped
+            // while it runs, as on the first tap, so a refresh can't replace the quote it checks. Its outcome
+            // resumes quoting: the next sheet's dismissal, or the return from the confirmation (`onAppear`)
+            guard !vm.validatingProvider else {
+                return
+            }
+
+            resumeQuoting(vm: vm)
         }
     }
 
-    private func onTapResult(_ result: MultiSwapViewModel.AmlRiskResult, vm: MultiSwapViewModel) {
+    private func onTapResult(_ result: MultiSwapViewModel.AmlRiskResult, vm: MultiSwapViewModel, quote: MultiSwapViewModel.Quote) {
         switch result {
-        case .dirty: showSelectProvider()
-        case .unprocessed: showSwap(vm: vm)
-        case .networkError:
-            vm.validateAndProceed(
-                onSuccess: { showSwap(vm: vm) },
-                onRiskDetected: { result in showRiskBottomSheet(result, vm: vm) }
-            )
+        case .dirty: showSelectProvider(vm: vm)
+        case .unprocessed: showSwap(vm: vm, quote: quote)
+        case .networkError: validateAndProceed(vm: vm)
         }
     }
 
-    private func showSelectProvider() {
+    private func showSelectProvider(vm: MultiSwapViewModel) {
+        routesPresented = true
+
         DispatchQueue.main.async {
             Coordinator.shared.present { isPresented in
-                MultiSwapQuotesView(viewModel: activeViewModel, isPresented: isPresented)
+                MultiSwapQuotesView(viewModel: vm, isPresented: isPresented)
             } onDismiss: {
-                activeViewModel.autoQuoteIfRequired()
+                routesPresented = false
+                resumeQuoting(vm: vm)
             }
         }
     }
@@ -471,7 +515,7 @@ struct MultiSwapSendDestinationView: View {
         if let tokenIn = viewModel.tokenIn,
            let tokenOut = viewModel.tokenOut,
            let amountIn = viewModel.amountIn,
-           let currentQuote = viewModel.currentQuote
+           let currentQuote = viewModel.confirmationQuote ?? viewModel.currentQuote
         {
             MultiSwapSendView(
                 tokenIn: tokenIn,

@@ -34,6 +34,15 @@ final class ThorChainEndpointManager {
         try endpointProvider.configuration().value.families
     }
 
+    /// More than one endpoint family; false when the families cannot be read.
+    var hasEndpointChoice: Bool {
+        guard let endpointFamilies = try? endpointFamilies() else {
+            return false
+        }
+
+        return endpointFamilies.count > 1
+    }
+
     func endpointFamily() throws -> ThorChainKit.EndpointFamilyDescriptor {
         try endpointFamily(configuration: endpointProvider.configuration())
     }

@@ -48,6 +48,15 @@ struct ThorChainSwapMemoTests {
         }
     }
 
+    @Test func acceptsSingleCaseTexZcashDestination() throws {
+        let tex = "tex1s2rt77ggv6q989lr49rkgzmh5snkleiku3ygux"
+        try ThorChainSwapMemo.validate("=:z:\(tex):65336282/1/0", expectedDestination: tex, blockchainType: .zcash)
+        try ThorChainSwapMemo.validate("=:z:\(tex.uppercased()):65336282/1/0", expectedDestination: tex, blockchainType: .zcash)
+        #expect(throws: ThorChainSwapMemo.ValidationError.destinationMismatch) {
+            try ThorChainSwapMemo.validate("=:z:tex1S2rt77ggv6q989lr49rkgzmh5snkleiku3ygux:65336282/1/0", expectedDestination: tex, blockchainType: .zcash)
+        }
+    }
+
     @Test func rejectsUnifiedMemoWhenTransparentRequested() {
         let transparent = "t1RBzFrCTWSZe3FJbDewtveUMRX2og4kKph"
         let unified = "u1pg2aaph7jp8rpf6yhsza25722sg5fcn3vaca6ze27hqjw7jvvhhuxkpcg0ge9xh6drsgdkda8qjq5chpehkcpxf87rnjryjqwymdheptpvnljqqrjqzjwkc2ma6hcq666kgwfytxwac8eyex6ndgr6ezte66706e3vaqrd25dzvzkc69kw0jgywtd0cmq52q5lkw6uh7hyvzjse8ksx"

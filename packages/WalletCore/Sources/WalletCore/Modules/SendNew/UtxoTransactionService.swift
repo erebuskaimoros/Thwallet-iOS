@@ -61,15 +61,21 @@ extension UtxoTransactionService: ITransactionService {
     }
 
     func sync() async throws {
-        guard let providerFeeRates = try await feeRateProvider?.feeRates() else {
-            actualFeeRates = nil
-            return
+        let providerFeeRates = try await feeRateProvider?.feeRates()
+        let feeRates = providerFeeRates.map {
+            resolveUtxoFeeRates(
+                providerFeeRates: $0,
+                initialTransactionSettings: initialTransactionSettings
+            )
         }
 
-        actualFeeRates = resolveUtxoFeeRates(
-            providerFeeRates: providerFeeRates,
-            initialTransactionSettings: initialTransactionSettings
-        )
+        // Syncs can overlap and run off the main actor, while the UI reads this on it.
+        try await MainActor.run {
+            // Checked in the same turn as the commit, so a superseded sync cannot overwrite a newer one.
+            try Task.checkCancellation()
+
+            actualFeeRates = feeRates
+        }
     }
 }
 

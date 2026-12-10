@@ -72,12 +72,41 @@ class TonTransferDeepLinkMatcher: IDeepLinkMatcher {
 class CoinDeepLinkMatcher: IDeepLinkMatcher {
     let route: DeepLinkRoute = .coin
 
+    // The uid becomes a path segment of market API requests, and any app or web page can
+    // open these links, so only the form real coin and platform uids have is let through.
+    static func isValidUid(_ uid: String) -> Bool {
+        guard let first = uid.unicodeScalars.first, isValidUidFirstScalar(first) else {
+            return false
+        }
+
+        return uid.unicodeScalars.dropFirst().allSatisfy(isValidUidBodyScalar)
+    }
+
+    private static func isValidUidFirstScalar(_ scalar: Unicode.Scalar) -> Bool {
+        (scalar >= "A" && scalar <= "Z") ||
+            (scalar >= "a" && scalar <= "z") ||
+            (scalar >= "0" && scalar <= "9") ||
+            scalar == "_" ||
+            scalar == "-"
+    }
+
+    private static func isValidUidBodyScalar(_ scalar: Unicode.Scalar) -> Bool {
+        isValidUidFirstScalar(scalar) || scalar == "."
+    }
+
     func match(urlComponents: URLComponents, url _: URL) -> DeepLinkMatchResult? {
         guard urlComponents.scheme == DeepLinkManager.deepLinkScheme, urlComponents.host == "coin" else {
             return nil
         }
 
-        let uid = urlComponents.path.replacingOccurrences(of: "/", with: "")
+        let path = urlComponents.path
+        let uid = path.hasPrefix("/") ? String(path.dropFirst()) : path
+
+        guard Self.isValidUid(uid) else {
+            // A coin-shaped link with an invalid or path-traversing uid is consumed silently
+            // so it never reaches market APIs or falls through to TransferDeepLinkMatcher.
+            return .handled
+        }
 
         return .deepLink(.coin(uid: uid))
     }

@@ -32,64 +32,6 @@ public extension USwapProviderInfo {
         acceptsUnifiedZcashRefund: true
     )
 
-    // Quoted on the ordinary swap screen like the others and also used by the private send flow,
-    // which resolves it through ConfidentialProviderRegistry.
-    static let nearConfidential = USwapProviderInfo(
-        id: "NEAR_CONFIDENTIAL",
-        name: "Near Confidential",
-        icon: "swap_provider_near",
-        requireTerms: true,
-        confidential: true
-    )
-
-    static let quickEx = USwapProviderInfo(
-        id: "QUICKEX",
-        name: "QuickEx",
-        icon: "swap_provider_quickex",
-        preciseEstimateTime: false,
-        requireTerms: true
-    )
-
-    static let letsExchange = USwapProviderInfo(
-        id: "LETSEXCHANGE",
-        name: "LetsExchange",
-        icon: "swap_provider_letsexchange",
-        preciseEstimateTime: false,
-        requireTerms: true
-    )
-
-    static let stealthex = USwapProviderInfo(
-        id: "STEALTHEX",
-        name: "StealthEX",
-        icon: "swap_provider_stealthex",
-        preciseEstimateTime: false,
-        requireTerms: true
-    )
-
-    static let swapuz = USwapProviderInfo(
-        id: "SWAPUZ",
-        name: "Swapuz",
-        icon: "swap_provider_swapuz",
-        preciseEstimateTime: false,
-        requireTerms: true
-    )
-
-    static let exolix = USwapProviderInfo(
-        id: "EXOLIX",
-        name: "Exolix",
-        icon: "swap_provider_exolix",
-        preciseEstimateTime: false,
-        requireTerms: true
-    )
-
-    static let cce = USwapProviderInfo(
-        id: "CCE",
-        name: "CCE Cash",
-        icon: "swap_provider_cce",
-        preciseEstimateTime: false,
-        requireTerms: true
-    )
-
     static let barter = USwapProviderInfo(
         id: "BARTER",
         name: "Barter",
@@ -97,40 +39,10 @@ public extension USwapProviderInfo {
         requireTerms: true
     )
 
-    static let soroswap = USwapProviderInfo(
-        id: "SOROSWAP",
-        name: "Soroswap",
-        icon: "stellar_stellar_32",
-        requireTerms: true
-    )
-
-    static let aquarius = USwapProviderInfo(
-        id: "AQUARIUS",
-        name: "Aquarius",
-        icon: "stellar_stellar_32",
-        requireTerms: true
-    )
-
     static let stellarDex = USwapProviderInfo(
         id: "STELLAR_DEX",
         name: "Stellar DEX",
         icon: "stellar_stellar_32",
-        requireTerms: true
-    )
-
-    // History only: records made through the former single Stellar card. Never quoted.
-    static let stellarBroker = USwapProviderInfo(
-        id: "STELLARBROKER",
-        name: "StellarBroker",
-        icon: "stellar_stellar_32",
-        requireTerms: true
-    )
-
-    static let pegasus = USwapProviderInfo(
-        id: "PEGASUS",
-        name: "PegasusSwap",
-        icon: "swap_provider_pegasus",
-        preciseEstimateTime: false,
         requireTerms: true
     )
 
@@ -169,11 +81,19 @@ public extension USwapProviderInfo {
         requireTerms: true
     )
 
+    static let pancakeSwap = USwapProviderInfo(
+        id: "PANCAKESWAP_API",
+        name: "PancakeSwap",
+        icon: "arrow_swap_24",
+        requireTerms: true
+    )
+
     static let thorChain = USwapProviderInfo(
         id: "THORCHAIN",
         name: "THORChain",
         icon: "swap_provider_thorchain",
-        requireTerms: true
+        requireTerms: true,
+        acceptsUnifiedZcashRefund: false
     )
 
     static let maya = USwapProviderInfo(
@@ -191,27 +111,15 @@ public extension USwapProviderInfo {
         requireTerms: true
     )
 
-    static let lizex = USwapProviderInfo(
-        id: "LIZEX",
-        name: "Lizex",
-        icon: "swap_provider_lizex",
+    // Privacy-routed transfer provider offered in normal Swap (exactOutput: false on TC v3,
+    // so ConfidentialProviderRegistry excludes it from exact-output PrivateSend).
+    static let houdiniPrivate = USwapProviderInfo(
+        id: "HOUDINI_PRIVATE",
+        name: "Houdini Swap",
+        icon: "arrow_swap_24",
         preciseEstimateTime: false,
-        requireTerms: true
-    )
-
-    static let bitania = USwapProviderInfo(
-        id: "BITANIA",
-        name: "Bitania",
-        icon: "swap_provider_bitania",
-        preciseEstimateTime: false,
-        requireTerms: true
-    )
-
-    static let xswap = USwapProviderInfo(
-        id: "XSWAP",
-        name: "XSwap",
-        icon: "swap_provider_xswap",
-        preciseEstimateTime: false,
-        requireTerms: true
+        requireTerms: true,
+        confidential: true,
+        acceptsUnifiedZcashRefund: false
     )
 }

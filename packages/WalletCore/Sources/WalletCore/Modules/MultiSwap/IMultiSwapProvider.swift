@@ -66,10 +66,13 @@ public extension IMultiSwapProvider {
 public struct SwapCommitment {
     public let quote: SwapFinalQuote
     public let providerSwapId: String?
+    // Committed input amount when a transfer provider adjusts it downward at commit; nil means previewed amountIn.
+    public let amountIn: Decimal?
 
-    public init(quote: SwapFinalQuote, providerSwapId: String?) {
+    public init(quote: SwapFinalQuote, providerSwapId: String?, amountIn: Decimal? = nil) {
         self.quote = quote
         self.providerSwapId = providerSwapId
+        self.amountIn = amountIn
     }
 }
 

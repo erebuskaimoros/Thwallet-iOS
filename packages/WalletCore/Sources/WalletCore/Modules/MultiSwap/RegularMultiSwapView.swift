@@ -27,6 +27,7 @@ struct RegularMultiSwapView: View {
             )
             .navigationDestination(isPresented: $sendPresented) {
                 MultiSwapSendDestinationView(viewModel: viewModel) {
+                    viewModel.rotateSessionId()
                     presentationMode.wrappedValue.dismiss()
                 }
             }
@@ -36,6 +37,7 @@ struct RegularMultiSwapView: View {
                 }
                 .navigationDestination(isPresented: $splitSendPresented) {
                     SplitSwapSendDestinationView(viewModel: splitViewModel) {
+                        splitViewModel.rotateSessionId()
                         presentationMode.wrappedValue.dismiss()
                     }
                 }

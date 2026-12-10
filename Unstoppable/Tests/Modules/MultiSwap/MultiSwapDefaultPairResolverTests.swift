@@ -219,6 +219,35 @@ struct MultiSwapDefaultPairResolverTests {
         #expect(pair.tokenIn == nil)
         #expect(pair.tokenOut == nil)
     }
+
+    @Test func sameChainFallbackNeverPairsSourceWithItself() {
+        let sameChainFallback = Self.token(coinUid: "wrapped-btc", blockchainType: .bitcoin, type: .native)
+        let pair = MultiSwapDefaultPairResolver.resolve(.init(
+            explicitToken: sameChainFallback,
+            autoResolveTokenOut: true,
+            hasWallets: false,
+            items: [],
+            popularTokens: { _ in [] },
+            bitcoin: Self.btc,
+            monero: sameChainFallback
+        ))
+
+        #expect(pair.tokenIn == sameChainFallback)
+        #expect(pair.tokenOut == Self.btc)
+
+        let identicalFallbacks = MultiSwapDefaultPairResolver.resolve(.init(
+            explicitToken: Self.btc,
+            autoResolveTokenOut: true,
+            hasWallets: false,
+            items: [],
+            popularTokens: { _ in [] },
+            bitcoin: Self.btc,
+            monero: Self.btc
+        ))
+
+        #expect(identicalFallbacks.tokenIn == Self.btc)
+        #expect(identicalFallbacks.tokenOut == nil)
+    }
 }
 
 extension MultiSwapDefaultPairResolverTests {

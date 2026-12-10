@@ -21,6 +21,8 @@ class EvmTransactionService: TransactionService {
     private static let tipsSafeRangeBounds = RangeBounds(lower: .factor(0.9), upper: .factor(1.5))
     private static let legacyGasPriceSafeRangeBounds = RangeBounds(lower: .factor(0.9), upper: .factor(1.5))
 
+    static let priorityLegacyGasPricePercent = 120
+
     private let evmKit: EvmKit.Kit
     private let blockchainType: BlockchainType
     private let chain: Chain
@@ -31,6 +33,7 @@ class EvmTransactionService: TransactionService {
 
     private let updateSubject = PassthroughSubject<Void, Never>()
 
+    private var feePriority: FeePriority = .standard
     private var networkGasPrice: GasPrice?
     var recommendedGasPrice: GasPrice? { gasPriceData?.recommended }
 
@@ -124,18 +127,40 @@ extension EvmTransactionService: ITransactionService {
     }
 
     func sync() async throws {
+        let networkGasPrice: GasPrice
+
         if isEIP1559Supported {
+            // EIP-1559 `.high` priority awaits EvmKit.Swift 2.8.0 (commit 29a7d05).
             networkGasPrice = try await EIP1559GasPriceProvider.gasPrice(networkManager: networkManager, rpcSource: rpcSource)
         } else {
-            networkGasPrice = try await LegacyGasPriceProvider.gasPrice(networkManager: networkManager, rpcSource: rpcSource)
+            let gasPrice = try await LegacyGasPriceProvider.gasPrice(networkManager: networkManager, rpcSource: rpcSource)
+            networkGasPrice = Self.prioritizedLegacy(gasPrice: gasPrice, feePriority: feePriority)
         }
 
-        if let previousTransaction {
-            nextNonce = previousTransaction.nonce
-            validateGasPrice()
-        } else {
+        var minimumNonce: Int?
+        var nextNonce: Int?
+
+        if previousTransaction == nil {
             minimumNonce = try await evmKit.nonce(defaultBlockParameter: .latest)
             nextNonce = try await evmKit.nonce(defaultBlockParameter: .pending)
+        }
+
+        // Syncs can overlap (SendViewModel does not wait for a cancelled one) and run off the main
+        // actor, while the UI reads this state on it: commit everything in a single main-actor turn.
+        try await MainActor.run { [minimumNonce, nextNonce] in
+            // A superseded sync must not land its (older) results over a newer one. Checked here, in the
+            // same turn as the commit: SendViewModel cancels on the main actor, so nothing can interleave.
+            try Task.checkCancellation()
+
+            self.networkGasPrice = networkGasPrice
+
+            if let previousTransaction {
+                self.nextNonce = previousTransaction.nonce
+                validateGasPrice()
+            } else {
+                self.minimumNonce = minimumNonce
+                self.nextNonce = nextNonce
+            }
         }
     }
 }
@@ -173,7 +198,30 @@ extension EvmTransactionService {
     }
 }
 
+extension EvmTransactionService: IFeePriorityConfigurable {
+    /// No update is emitted: the value is set before the first sync.
+    func set(feePriority: FeePriority) {
+        self.feePriority = feePriority
+    }
+}
+
 extension EvmTransactionService {
+    static func prioritizedLegacy(gasPrice: GasPrice, feePriority: FeePriority) -> GasPrice {
+        guard feePriority == .priority, case let .legacy(legacyGasPrice) = gasPrice else {
+            return gasPrice
+        }
+
+        // A node-supplied price that would overflow when scaled is used as it is.
+        let (scaled, multiplyOverflow) = legacyGasPrice.multipliedReportingOverflow(by: priorityLegacyGasPricePercent)
+        let (roundedUp, addOverflow) = scaled.addingReportingOverflow(99)
+
+        guard !multiplyOverflow, !addOverflow else {
+            return gasPrice
+        }
+
+        return .legacy(gasPrice: roundedUp / 100)
+    }
+
     static func gasPriceData(network: GasPrice, previousTransaction: EvmKit.Transaction?, custom: GasPrice?) -> GasPriceData {
         let recommended: GasPrice
         let defaultPrice: GasPrice

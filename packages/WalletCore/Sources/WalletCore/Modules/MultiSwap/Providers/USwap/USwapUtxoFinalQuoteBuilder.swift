@@ -39,6 +39,7 @@ final class USwapUtxoFinalQuoteBuilder: USwapFinalQuoteBuilder {
             do {
                 let value = adapter.convertToSatoshi(value: input.amountIn)
                 let sendParameters = Self.sendParameters(
+                    blockchainType: input.tokenIn.blockchainType,
                     execution: input.response.execution,
                     address: deposit.address,
                     value: value,
@@ -68,9 +69,11 @@ final class USwapUtxoFinalQuoteBuilder: USwapFinalQuoteBuilder {
     }
 
     // A vault deposit (thorchain_deposit) refunds to the transaction's first input and cannot pay
-    // a taproot address, so it spends only non-taproot UTXOs and returns change to the first input.
-    // Every other route is a plain transfer.
-    private static func sendParameters(
+    // a taproot address, so it spends only non-taproot UTXOs (and on Dogecoin, P2PKH-only with max
+    // 10 inputs via `thorChainUtxoFilters`, matching `BaseThorChainMultiSwapProvider`) and returns
+    // change to the first input. Every other route is a plain transfer.
+    static func sendParameters(
+        blockchainType: BlockchainType,
         execution: USwapMultiSwapApi.Execution?,
         address: String,
         value: Int,
@@ -86,7 +89,7 @@ final class USwapUtxoFinalQuoteBuilder: USwapFinalQuoteBuilder {
             value: value,
             feeRate: feeRate,
             memo: memo,
-            utxoFilters: UtxoFilters(scriptTypes: [.p2pkh, .p2wpkhSh, .p2wpkh]),
+            utxoFilters: thorChainUtxoFilters(blockchainType: blockchainType),
             changeToFirstInput: true
         )
     }

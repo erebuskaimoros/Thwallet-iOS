@@ -62,7 +62,8 @@ struct SwapDepositDetailsTests {
     }
 
     @Test func doesNotLabelSignedTransactionAsDeposit() async throws {
-        let quote = try await Self.confirmation(execution: .signedTransaction(chain: "ethereum", transactions: [], approval: nil))
+        // Sold from an EVM chain: a UTXO sell chain cannot follow a signed-transaction instruction.
+        let quote = try await Self.confirmation(execution: .signedTransaction(chain: "ethereum", transactions: [], approval: nil), sellChain: .ethereum)
         #expect(quote.depositAddress == nil)
         #expect(quote.depositMemo == nil)
     }
@@ -85,15 +86,15 @@ struct SwapDepositDetailsTests {
         .thorchainDeposit(chain: "bitcoin", inboundAddress: "vault", memo: memo, delivery: .init(kind: "transfer", router: nil, approval: nil, shieldedMemoAddress: nil, unsignedTx: nil))
     }
 
-    private static func confirmation(execution: USwapMultiSwapApi.Execution, rejectBuild: Bool = false) async throws -> SwapFinalQuote {
+    private static func confirmation(execution: USwapMultiSwapApi.Execution, sellChain: BlockchainType = .bitcoin, rejectBuild: Bool = false) async throws -> SwapFinalQuote {
         let response = USwapMultiSwapApi.SwapResponse(expectedBuyAmount: 1, minBuyAmount: nil, buyAsset: nil, estimatedTime: nil, execution: execution, uuid: nil, approvalSpender: nil, previewToken: "preview-token")
         let provider = USwapMultiSwapProvider(subProvider: StubSubProvider(response: response), rateQuoteFactory: USwapRateQuoteFactory(builders: []), finalQuoteFactory: USwapFinalQuoteFactory(builders: [StubBuilder(rejectBuild: rejectBuild)]))
-        return try await provider.confirmationQuote(multiSwapQuote: MultiSwapQuote(expectedBuyAmount: 1), tokenIn: token(.bitcoin), tokenOut: token(.ethereum), amountIn: 1, slippage: 1, recipient: destination, transactionSettings: nil)
+        return try await provider.confirmationQuote(multiSwapQuote: MultiSwapQuote(expectedBuyAmount: 1), tokenIn: token(sellChain), tokenOut: token(.ethereum), amountIn: 1, slippage: 1, recipient: destination, transactionSettings: nil)
     }
 
     private struct StubSubProvider: USwapSubProvider {
         let response: USwapMultiSwapApi.SwapResponse
-        var info: USwapProviderInfo { .quickEx }
+        var info: USwapProviderInfo { .near }
         var syncPublisher: AnyPublisher<Void, Never>? { nil }
         func slippageSupported(tokenIn _: Token, tokenOut _: Token) -> Bool { true }
         func supports(tokenIn _: Token, tokenOut _: Token) -> Bool { true }

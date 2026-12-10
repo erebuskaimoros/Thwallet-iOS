@@ -30,7 +30,7 @@ struct SendInputView<FocusField: Hashable>: View {
                 }
 
                 if token != nil {
-                    if let coinPrice {
+                    if coinPrice != nil {
                         ValidatedAmountInput(text: $fiatAmountString, maxDecimals: AmountInputValidator.fiatMaxDecimals) { text in
                             HStack(spacing: 0) {
                                 ThemeText(currency.symbol, style: .body, colorStyle: text.wrappedValue.isEmpty ? .andy : .secondary)
@@ -44,7 +44,6 @@ struct SendInputView<FocusField: Hashable>: View {
                                     .keyboardType(.decimalPad)
                                     .focused(focusedField, equals: fiatField)
                                     .frame(height: 22)
-                                    .disabled(coinPrice.expired)
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .trailing)

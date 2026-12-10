@@ -43,6 +43,21 @@ struct SwapProviderFactoryTests {
 
         #expect(provider.id == "matching")
     }
+
+    @Test func thorChainResolvesToAggregatorUSwapProviderWithTransparentZcashRefund() throws {
+        SwapProviderFactory.register([SwapProviderResolver.self])
+        defer { SwapProviderFactory.reset() }
+
+        let info = try #require(SwapProviderFactory.providerInfo(id: "THORCHAIN"))
+        #expect(info.id == "THORCHAIN")
+        #expect(info.name == "THORChain")
+        #expect(!info.acceptsUnifiedZcashRefund)
+
+        let provider = try #require(SwapProviderFactory.provider(id: "THORCHAIN"))
+        #expect(provider is USwapMultiSwapProvider)
+        #expect(!(provider is ThorChainMultiSwapProvider))
+        #expect(provider.id == "THORCHAIN")
+    }
 }
 
 private struct StubProvider: IMultiSwapProvider {

@@ -6,6 +6,7 @@ import GRDB
 import HdWalletKit
 import HsCryptoKit
 import MarketKit
+import RxSwift
 import Testing
 import ThorChainKit
 import TronKit
@@ -150,6 +151,70 @@ struct ThorChainKitManagerTests {
         let second = try manager.thorChainKitWrapper(account: account)
 
         #expect(first !== second)
+    }
+
+    @Test func endpointSwitchNotificationAllowsReenteringKitManagerWithoutDeadlock() throws {
+        let endpointManager = try Self.endpointManager(endpointProvider: TwoFamilyThorChainEndpointProvider())
+        let manager = ThorChainKitManager(endpointManager: endpointManager)
+        let account = try Self.account(id: "reentrant-endpoint-switch")
+
+        let first = try manager.thorChainKitWrapper(account: account)
+        let endpointFamilies = try endpointManager.endpointFamilies()
+
+        let disposeBag = DisposeBag()
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var reenteredWrapper: ThorChainKitWrapper?
+
+        group.enter()
+        manager.kitUpdatedObservable
+            .subscribe(onNext: { _ in
+                let wrapper = try? manager.thorChainKitWrapper(account: account)
+                lock.lock()
+                reenteredWrapper = wrapper
+                lock.unlock()
+                group.leave()
+            })
+            .disposed(by: disposeBag)
+
+        var switchError: Error?
+        DispatchQueue.global().async {
+            do {
+                try endpointManager.setCurrent(endpointFamily: endpointFamilies[1])
+            } catch {
+                lock.lock()
+                switchError = error
+                lock.unlock()
+                group.leave()
+            }
+        }
+
+        #expect(group.wait(timeout: .now() + 5) == .success)
+        #expect(lock.withLock { switchError } == nil)
+
+        let second = lock.withLock { reenteredWrapper }
+        #expect(second != nil)
+        #expect(first !== second)
+    }
+
+    @Test func thorChainSourceTypeHidesChoiceWhenOnlyOneEndpointFamilyExists() throws {
+        let thorBlockchain = Blockchain(type: .thorChain, name: "THORChain", explorerUrl: nil)
+        let singleFamilyManager = try Self.endpointManager(endpointProvider: StaticThorChainEndpointProvider())
+        let failingManager = try Self.endpointManager(endpointProvider: FailingThorChainEndpointProvider())
+        let twoFamilyManager = try Self.endpointManager(endpointProvider: TwoFamilyThorChainEndpointProvider())
+
+        #expect(!singleFamilyManager.hasEndpointChoice)
+        #expect(BalanceErrorBottomViewModel.thorChainSourceType(blockchain: thorBlockchain, endpointManager: singleFamilyManager) == nil)
+
+        #expect(!failingManager.hasEndpointChoice)
+        #expect(BalanceErrorBottomViewModel.thorChainSourceType(blockchain: thorBlockchain, endpointManager: failingManager) == nil)
+
+        #expect(twoFamilyManager.hasEndpointChoice)
+        if case let .thorChain(resolved)? = BalanceErrorBottomViewModel.thorChainSourceType(blockchain: thorBlockchain, endpointManager: twoFamilyManager) {
+            #expect(resolved == thorBlockchain)
+        } else {
+            Issue.record("Expected .thorChain source type when multiple endpoint families exist")
+        }
     }
 
     @Test func thorWatchAccountStartsWithoutSigner() throws {

@@ -3,15 +3,9 @@ import Foundation
 import MarketKit
 
 public final class USwapCommitRequestBuilder {
-    private struct DestinationCacheKey: Hashable {
-        let accountId: String
-        let blockchainType: BlockchainType
-        let shielded: Bool
-    }
-
     private let providerId: String
     private let shouldIncludeSourceAddress: (Token) -> Bool
-    private var temporaryDestinationAddresses = [DestinationCacheKey: String]()
+    private let temporaryDestinations = USwapTemporaryDestinationCache()
 
     public init(
         providerId: String,
@@ -36,11 +30,19 @@ public final class USwapCommitRequestBuilder {
         tokenIn: Token,
         tokenOut: Token,
         recipient: String?,
-        transactionSettings: TransactionSettings?
+        transactionSettings: TransactionSettings?,
+        addressRules: USwapMultiSwapApi.AddressRules? = nil,
+        destinationMemo: String? = nil,
+        sessionId: String? = nil
     ) async throws -> USwapMultiSwapApi.SwapRequest {
-        let destinationAddress = try await destinationAddress(recipient: recipient, tokenIn: tokenIn, tokenOut: tokenOut)
-        let sourceAddress = try await sourceAddress(token: tokenIn)
-        let refundAddress = try await refundAddress(token: tokenIn)
+        let destinationAddress = try await destinationAddress(
+            recipient: recipient,
+            tokenIn: tokenIn,
+            tokenOut: tokenOut,
+            addressRules: addressRules
+        )
+        let sourceAddress = try await sourceAddress(token: tokenIn, addressRules: addressRules)
+        let refundAddress = try await refundAddress(token: tokenIn, addressRules: addressRules)
 
         return USwapMultiSwapApi.SwapRequest(
             sellAsset: sellAsset,
@@ -52,15 +54,15 @@ public final class USwapCommitRequestBuilder {
             destinationAddress: destinationAddress,
             sourceAddress: sourceAddress,
             refundAddress: refundAddress,
-            networkFee: Self.networkFee(tokenIn: tokenIn, transactionSettings: transactionSettings)
+            networkFee: Self.networkFee(tokenIn: tokenIn, transactionSettings: transactionSettings),
+            destinationMemo: destinationMemo,
+            sessionId: sessionId
         )
     }
 
     // The user's fee setting as the server expects it. The `kind` must match the sell chain (a mismatch
     // is a 400), so only the settings the server names are mapped: EVM gas price and the UTXO rate on
-    // bitcoin / litecoin / bitcoinCash / dash (eCash is not in the server's list). Everything else —
-    // account-abstraction, Monero, Zcash, bitcoin resend, Solana — sends nothing and the server prices
-    // the transaction itself.
+    // bitcoin / litecoin / bitcoinCash / dash / dogecoin / zcash (TC Aggregator v3 #5 §3B).
     static func networkFee(tokenIn: Token, transactionSettings: TransactionSettings?) -> USwapMultiSwapApi.NetworkFee? {
         switch transactionSettings {
         case let .evm(gasPriceData, _):
@@ -76,7 +78,7 @@ public final class USwapCommitRequestBuilder {
             }
         case let .bitcoin(satoshiPerByte):
             switch tokenIn.blockchainType {
-            case .bitcoin, .litecoin, .bitcoinCash, .dash:
+            case .bitcoin, .litecoin, .bitcoinCash, .dash, .dogecoin, .zcash:
                 return .utxo(feeRate: satoshiPerByte)
             default:
                 return nil
@@ -86,57 +88,99 @@ public final class USwapCommitRequestBuilder {
         }
     }
 
-    func destinationAddress(recipient: String?, tokenIn: Token, tokenOut: Token) async throws -> String {
+    static func usesUnifiedZcashDestination(
+        providerId: String,
+        tokenIn: Token,
+        addressRules: USwapMultiSwapApi.AddressRules?
+    ) -> Bool {
+        MultiSwapProviderManager.deliversShieldedZcash(
+            providerId: providerId,
+            tokenIn: tokenIn,
+            addressRules: addressRules
+        )
+    }
+
+    static func usesUnifiedZcashRefund(
+        providerId: String,
+        addressRules: USwapMultiSwapApi.AddressRules?
+    ) -> Bool {
+        if let refundRule = addressRules?.refund {
+            return refundRule.prefersUnified
+        }
+        return SwapProviderFactory.providerInfo(id: providerId)?.acceptsUnifiedZcashRefund ?? false
+    }
+
+    func destinationAddress(
+        recipient: String?,
+        tokenIn: Token,
+        tokenOut: Token,
+        addressRules: USwapMultiSwapApi.AddressRules? = nil
+    ) async throws -> String {
         if let recipient {
             return recipient
         }
 
-        // A ZEC output goes to the wallet's unified address when the provider can deliver to a
-        // shielded receiver (published per provider by /v3/providers) and the sell chain's memo can
-        // name it (an OP_RETURN cannot); transparent otherwise.
-        let shielded = tokenOut.blockchainType == .zcash && Core.shared.swapProviderManager.deliversShieldedZcash(providerId: providerId, tokenIn: tokenIn)
+        // A ZEC output goes to the wallet's unified address when route `addressRules.destination`
+        // (or provider fallback policy) supports a unified receiver; transparent otherwise.
+        let shielded = tokenOut.blockchainType == .zcash
+            && Self.usesUnifiedZcashDestination(providerId: providerId, tokenIn: tokenIn, addressRules: addressRules)
 
-        let cacheKey = Core.shared.accountManager.activeAccount.map {
-            DestinationCacheKey(accountId: $0.id, blockchainType: tokenOut.blockchainType, shielded: shielded)
-        }
-        let temporary = cacheKey.flatMap { temporaryDestinationAddresses[$0] }
-            .map { DestinationHelper.Destination(address: $0, type: .nonExisting) }
+        // the cached address carries its account: `DestinationHelper` names it only while that account is active
+        let temporary = temporaryDestinations.temporary(
+            accountId: Core.shared.accountManager.activeAccount?.id,
+            blockchainType: tokenOut.blockchainType,
+            shielded: shielded
+        )
         let resolved = if shielded {
             try await DestinationHelper.resolveDestinationUnified(token: tokenOut, temporary: temporary)
         } else {
             try await DestinationHelper.resolveDestination(token: tokenOut, temporary: temporary)
         }
 
-        if resolved.type == .nonExisting, let cacheKey {
-            temporaryDestinationAddresses[cacheKey] = resolved.address
-        }
+        // stored under the account the address was derived for, which may differ from the one read above
+        temporaryDestinations.store(resolved, blockchainType: tokenOut.blockchainType, shielded: shielded)
 
         return resolved.address
     }
 
-    func sourceAddress(token: Token) async throws -> String? {
+    func sourceAddress(
+        token: Token,
+        addressRules: USwapMultiSwapApi.AddressRules? = nil
+    ) async throws -> String? {
         guard shouldIncludeSourceAddress(token) else {
             return nil
         }
 
-        // A ZEC sell names its source only to a provider that takes a unified refund, and then the source IS the
-        // refund address (the same cached shielded-only address): mayanode sizes the route memo from `from_address`
-        // and the server marks the spend as shielded by it, while StealthEX / Exolix refuse a source that differs
-        // from the refund address and a transfer venue builds nothing from it in v3.
         if token.blockchainType == .zcash {
+            if let sourceRule = addressRules?.source {
+                if sourceRule.sameAsRefund == true {
+                    return try await refundAddress(token: token, addressRules: addressRules)
+                }
+                if sourceRule.prefersUnified {
+                    return try await DestinationHelper.shieldedUnifiedAddress(token: token)
+                }
+                if sourceRule.transparent == true {
+                    return try await DestinationHelper.resolveDestination(token: token).address
+                }
+                return nil
+            }
+
             guard acceptsUnifiedZcashRefund else {
                 return nil
             }
-            return try await refundAddress(token: token)
+            return try await refundAddress(token: token, addressRules: addressRules)
         }
 
         return try await DestinationHelper.resolveDestination(token: token).address
     }
 
-    func refundAddress(token: Token) async throws -> String? {
-        // Transparent unless the provider is declared to take a unified refund (USwapProviderInfo); then the
-        // shielded-only unified address, so the refund lands in the shielded pool and the memo names no t-address.
-        if token.blockchainType == .zcash, acceptsUnifiedZcashRefund {
+    func refundAddress(
+        token: Token,
+        addressRules: USwapMultiSwapApi.AddressRules? = nil
+    ) async throws -> String? {
+        // Obey route-level `addressRules.refund` when provided; otherwise use provider policy
+        // (USwapProviderInfo.acceptsUnifiedZcashRefund).
+        if token.blockchainType == .zcash, Self.usesUnifiedZcashRefund(providerId: providerId, addressRules: addressRules) {
             return try await DestinationHelper.shieldedUnifiedAddress(token: token)
         }
 

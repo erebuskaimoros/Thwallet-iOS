@@ -20,6 +20,22 @@ struct SwapInfoView: View {
             }
         }
         .navigationTitle(viewModel.swap.operation.title)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    Button("swap_info.copy_raw_data".localized) {
+                        if let rawData = viewModel.refreshRawData() {
+                            CopyHelper.copyAndNotify(value: rawData, expiration: 10 * 60)
+                        }
+                    }
+                    .accessibilityIdentifier("swap_info_copy_raw_data")
+                } label: {
+                    Image("more")
+                }
+                .disabled(viewModel.rawData == nil)
+                .accessibilityIdentifier("swap_info_more")
+            }
+        }
     }
 
     private var content: some View {
@@ -62,7 +78,7 @@ struct SwapInfoView: View {
                                 legStatusIcon(leg: leg, index: index)
                                     .frame(width: 24, height: 40)
 
-                                ThemeText(leg.title, style: .subhead, colorStyle: leg.status == .notStarted || leg.status == .signed ? .secondary : .primary)
+                                ThemeText(leg.title, style: .subhead, colorStyle: leg.status == .committing || leg.status == .notStarted || leg.status == .signed ? .secondary : .primary)
                             }
 
                             Spacer()
@@ -119,7 +135,7 @@ struct SwapInfoView: View {
             switch leg.status {
             case .completed, .refunded: ThemeImage("done_e_filled_2", size: 20, colorStyle: .green)
             case .failed: ThemeImage("close", size: 20, colorStyle: .red)
-            case .pending, .swapping: ProgressView(value: 0.55)
+            case .committing, .pending, .swapping: ProgressView(value: 0.55)
                 .progressViewStyle(DeterminiteSpinnerStyle())
                 .frame(width: 20, height: 20)
                 .spinning()

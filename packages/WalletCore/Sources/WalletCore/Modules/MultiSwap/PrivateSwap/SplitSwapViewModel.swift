@@ -70,6 +70,10 @@ final class SplitSwapViewModel: MultiSwapViewModel {
         }
     }
 
+    override var usesBatchedRateQuoting: Bool {
+        false
+    }
+
     override var suggestedPathEnabled: Bool {
         false
     }

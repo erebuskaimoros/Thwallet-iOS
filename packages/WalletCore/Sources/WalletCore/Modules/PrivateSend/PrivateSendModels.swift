@@ -36,6 +36,7 @@ public struct PrivateSendPreview {
     public let refundAddress: String // non-optional: the buffer refund lands here
     public let estimatedTime: TimeInterval?
     public let previewedAt: Date
+    public let sessionId: String?
 
     public init(
         request: PrivateSendRequest,
@@ -48,7 +49,8 @@ public struct PrivateSendPreview {
         stubDepositAddress: String,
         refundAddress: String,
         estimatedTime: TimeInterval?,
-        previewedAt: Date
+        previewedAt: Date,
+        sessionId: String? = nil
     ) {
         self.request = request
         self.previewToken = previewToken
@@ -61,6 +63,7 @@ public struct PrivateSendPreview {
         self.refundAddress = refundAddress
         self.estimatedTime = estimatedTime
         self.previewedAt = previewedAt
+        self.sessionId = sessionId
     }
 
     // The route's cost, NOT `depositAmount - amountOut`: the gap up to `depositAmount` is a
@@ -88,6 +91,7 @@ public struct PrivateSendOrder {
     public let providerSwapId: String
     public let refundAddress: String // non-optional: the buffer refund lands here
     public let estimatedTime: TimeInterval?
+    public let sessionId: String?
 
     public init(
         request: PrivateSendRequest,
@@ -100,7 +104,8 @@ public struct PrivateSendOrder {
         attachment: USwapMultiSwapApi.Attachment?,
         providerSwapId: String,
         refundAddress: String,
-        estimatedTime: TimeInterval?
+        estimatedTime: TimeInterval?,
+        sessionId: String? = nil
     ) {
         self.request = request
         self.depositAmount = depositAmount
@@ -113,6 +118,7 @@ public struct PrivateSendOrder {
         self.providerSwapId = providerSwapId
         self.refundAddress = refundAddress
         self.estimatedTime = estimatedTime
+        self.sessionId = sessionId
     }
 
     // Everything the commit does not restate is carried over from the preview the user confirmed.
@@ -136,7 +142,8 @@ public struct PrivateSendOrder {
             attachment: attachment,
             providerSwapId: providerSwapId,
             refundAddress: preview.refundAddress,
-            estimatedTime: preview.estimatedTime
+            estimatedTime: preview.estimatedTime,
+            sessionId: preview.sessionId
         )
     }
 }

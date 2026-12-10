@@ -27,7 +27,14 @@ public class EvmSyncSourceManager {
         }
 
         switch blockchainType {
-        case .ethereum: return .ethereumEtherscan(apiKeys: AppConfig.etherscanKeys)
+        case .ethereum:
+            if testNetManager.testNetEnabled {
+                return EvmKit.TransactionSource(
+                    name: "sepolia.etherscan.io",
+                    type: .etherscan(apiBaseUrl: "https://api.etherscan.io/v2", txBaseUrl: "https://sepolia.etherscan.io", apiKeys: AppConfig.etherscanKeys)
+                )
+            }
+            return .ethereumEtherscan(apiKeys: AppConfig.etherscanKeys)
         case .binanceSmartChain: return .bscscan(apiKeys: AppConfig.bscscanKeys)
         case .polygon: return .polygonscan(apiKeys: AppConfig.polygonscanKeys)
         case .avalanche: return .snowtrace(apiKeys: AppConfig.snowtraceKeys)
@@ -76,12 +83,14 @@ extension EvmSyncSourceManager {
             if testNetManager.testNetEnabled {
                 return [
                     EvmSyncSource(
+                        name: "Public node",
+                        rpcSource: .http(urls: [URL(string: "https://ethereum-sepolia-rpc.publicnode.com")!], auth: nil),
+                        transactionSource: defaultTransactionSource(blockchainType: blockchainType)
+                    ),
+                    EvmSyncSource(
                         name: "BlocksDecoded Sepolia",
                         rpcSource: .http(urls: [URL(string: "\(AppConfig.marketApiUrl)/v1/ethereum-rpc/sepolia")!], auth: nil),
-                        transactionSource: EvmKit.TransactionSource(
-                            name: "sepolia.etherscan.io",
-                            type: .etherscan(apiBaseUrl: "https://api-sepolia.etherscan.io", txBaseUrl: "https://sepiloa.etherscan.io", apiKeys: AppConfig.etherscanKeys)
-                        )
+                        transactionSource: defaultTransactionSource(blockchainType: blockchainType)
                     ),
                 ]
             } else {

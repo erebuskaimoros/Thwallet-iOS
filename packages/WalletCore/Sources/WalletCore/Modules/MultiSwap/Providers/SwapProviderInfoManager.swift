@@ -5,9 +5,7 @@ import HsToolKit
 import ObjectMapper
 
 public class SwapProviderInfoManager {
-    private let networkManager: NetworkManager
-    private let baseUrl = "\(AppConfig.swapApiUrl)/v3"
-    private var headers: HTTPHeaders?
+    private let api: USwapMultiSwapApi
     private var cache: [String: ProviderInfo]?
     private var syncTask: Task<Void, Never>?
     private let providerInfoUpdatedSubject = PassthroughSubject<Void, Never>()
@@ -20,12 +18,14 @@ public class SwapProviderInfoManager {
         providerInfoUpdatedSubject.eraseToAnyPublisher()
     }
 
-    init(networkManager: NetworkManager, apiKey: String?) {
-        self.networkManager = networkManager
+    init(api: USwapMultiSwapApi) {
+        self.api = api
+    }
 
-        if let apiKey {
-            headers = HTTPHeaders([HTTPHeader(name: "x-api-key", value: apiKey)])
-        }
+    convenience init(networkManager: NetworkManager, apiKey: String?) {
+        let baseURL = URL(string: "\(AppConfig.swapApiUrl)/v3")!
+        let api = USwapMultiSwapApi(baseURL: baseURL, apiKey: apiKey, networkManager: networkManager)
+        self.init(api: api)
     }
 
     func info(providerId: String) async -> ProviderInfo? {
@@ -73,15 +73,28 @@ public class SwapProviderInfoManager {
 
     private func sync() async {
         do {
-            let responses: [ProviderResponse] = try await networkManager.fetch(url: "\(baseUrl)/providers", headers: headers)
-            cache = Dictionary(
-                responses.map { ($0.provider.uppercased(), ProviderInfo(provider: $0.provider, contacts: $0.contacts)) },
-                uniquingKeysWith: { first, _ in first }
-            )
+            let descriptors = try await api.providers()
+            cache = Self.index(descriptors: descriptors)
             providerInfoUpdatedSubject.send()
         } catch {
             print(error)
         }
+    }
+
+    /// Indexes provider info by upper-cased id, dropping rows without a usable id instead of failing sync.
+    static func index(descriptors: [USwapMultiSwapApi.ProviderDescriptor]) -> [String: ProviderInfo] {
+        var indexed = [String: ProviderInfo]()
+        for descriptor in descriptors {
+            let id = descriptor.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty else {
+                continue
+            }
+            let key = id.uppercased()
+            if indexed[key] == nil {
+                indexed[key] = ProviderInfo(provider: id, contacts: descriptor.contacts)
+            }
+        }
+        return indexed
     }
 }
 

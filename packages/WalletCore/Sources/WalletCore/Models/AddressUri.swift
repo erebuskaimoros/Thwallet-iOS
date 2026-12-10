@@ -16,7 +16,7 @@ public struct AddressUri: Equatable {
         var value: Any?
         switch T.self {
         case is String.Type: value = parameters[field]
-        case is Decimal.Type: value = parameters[field].flatMap { Decimal(string: $0) }
+        case is Decimal.Type: value = parameters[field].flatMap { Self.parseDecimal($0) }
         case is Int.Type: value = parameters[field].flatMap { Int($0) }
         default: return nil
         }
@@ -24,9 +24,87 @@ public struct AddressUri: Equatable {
         return value.map { $0 as! T }
     }
 
+    // A link can carry any number Decimal parses, such as 1e127 or a negative value, and arithmetic on
+    // out-of-range values overflows to NaN. An amount out of range is left out, as an unreadable one is.
     var amount: Amount? {
-        value(field: .value).map { .points($0) } ??
-            (value(field: .amount) ?? value(field: .txAmount)).map { .decimals($0) }
+        supportedAmount(field: .value).map { .points($0) } ??
+            (supportedAmount(field: .amount) ?? supportedAmount(field: .txAmount)).map { .decimals($0) }
+    }
+
+    private func supportedAmount(field: Field) -> Decimal? {
+        guard let amount: Decimal = value(field: field), Self.isSupportedAmount(amount) else {
+            return nil
+        }
+        return amount
+    }
+
+    // uint256, the widest amount any supported chain has, is 78 digits long.
+    static let maxAmountDigits = 78
+
+    static func isSupportedAmount(_ amount: Decimal) -> Bool {
+        guard !amount.isNaN, amount.isFinite, !amount.isSignMinus else {
+            return false
+        }
+
+        if amount.isZero {
+            return true
+        }
+
+        let scale = max(0, -amount.exponent)
+        let significandDigits = amount.significand.description.count
+        let integerDigits = significandDigits + amount.exponent
+
+        return scale <= maxAmountDigits && integerDigits <= maxAmountDigits
+    }
+
+    private static func parseDecimal(_ raw: String) -> Decimal? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isValidDecimalLiteral(trimmed) else {
+            return nil
+        }
+
+        return Decimal(string: trimmed, locale: Locale(identifier: "en_US_POSIX"))
+    }
+
+    private static func isValidDecimalLiteral(_ s: String) -> Bool {
+        var chars = s[...]
+        guard !chars.isEmpty else { return false }
+
+        if chars.first == "+" || chars.first == "-" {
+            chars = chars.dropFirst()
+        }
+
+        var hasIntDigits = false
+        while let ch = chars.first, ch.isASCII, ch.isNumber {
+            hasIntDigits = true
+            chars = chars.dropFirst()
+        }
+
+        var hasFracDigits = false
+        if chars.first == "." {
+            chars = chars.dropFirst()
+            while let ch = chars.first, ch.isASCII, ch.isNumber {
+                hasFracDigits = true
+                chars = chars.dropFirst()
+            }
+        }
+
+        guard hasIntDigits || hasFracDigits else { return false }
+
+        if let first = chars.first, first == "e" || first == "E" {
+            chars = chars.dropFirst()
+            if chars.first == "+" || chars.first == "-" {
+                chars = chars.dropFirst()
+            }
+            var hasExpDigits = false
+            while let ch = chars.first, ch.isASCII, ch.isNumber {
+                hasExpDigits = true
+                chars = chars.dropFirst()
+            }
+            guard hasExpDigits else { return false }
+        }
+
+        return chars.isEmpty
     }
 
     var memo: String? {

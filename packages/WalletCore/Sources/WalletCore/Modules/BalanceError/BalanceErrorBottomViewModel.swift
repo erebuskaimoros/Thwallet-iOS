@@ -25,10 +25,17 @@ class BalanceErrorBottomViewModel: ObservableObject {
         } else if wallet.token.blockchainType == .zcash {
             sourceType = .zcash(blockchain: wallet.token.blockchain)
         } else if wallet.token.blockchainType == .thorChain || wallet.token.blockchainType == .mayaChain {
-            sourceType = .thorChain(blockchain: wallet.token.blockchain)
+            let endpointManager = wallet.token.blockchainType == .mayaChain
+                ? Core.shared.mayaChainEndpointManager
+                : Core.shared.thorChainEndpointManager
+            sourceType = Self.thorChainSourceType(blockchain: wallet.token.blockchain, endpointManager: endpointManager)
         }
 
         item = Item(wallet: wallet, error: error, sourceType: sourceType)
+    }
+
+    static func thorChainSourceType(blockchain: Blockchain, endpointManager: ThorChainEndpointManager) -> SourceType? {
+        endpointManager.hasEndpointChoice ? .thorChain(blockchain: blockchain) : nil
     }
 
     func refresh(wallet: Wallet) {

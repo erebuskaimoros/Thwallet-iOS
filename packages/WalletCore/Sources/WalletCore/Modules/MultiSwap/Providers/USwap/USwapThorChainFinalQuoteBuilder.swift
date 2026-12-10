@@ -22,25 +22,7 @@ final class USwapThorChainFinalQuoteBuilder: USwapFinalQuoteBuilder {
     func build(input: USwapFinalQuoteFactory.Input) async throws -> SwapFinalQuote {
         // Only a thorchain_deposit route is executable on these chains; the memo was validated by
         // USwapMultiSwapProvider before the builder runs.
-        guard case let .thorchainDeposit(_, inboundAddress, memo, delivery) = input.response.execution else {
-            throw USwapMultiSwapProvider.SwapError.noTransactionData
-        }
-
-        // A cosmos_memo route is a MsgDeposit on the chain itself and names no vault. A vault
-        // address alongside it contradicts the route, so nothing is sent to it.
-        if delivery.kind == Self.cosmosMemoDeliveryKind, !inboundAddress.isEmpty {
-            throw USwapMultiSwapProvider.SwapError.invalidTransactionData
-        }
-
-        let network: ThorChainKit.Network = input.tokenIn.blockchainType == .mayaChain ? .mayaMainnet : .mainnet
-        // A settlement-native input (RUNE, CACAO, secured) has no vault to pay into and takes a
-        // MsgDeposit; anything with an inbound address is a transfer.
-        let kind: ThorChainExecutable.Kind
-        if !inboundAddress.isEmpty {
-            kind = try .send(recipient: ThorChainKit.Address(inboundAddress, network: network))
-        } else {
-            kind = try .deposit(asset: Self.asset(token: input.tokenIn, network: network))
-        }
+        let (kind, memo) = try Self.resolveKind(tokenIn: input.tokenIn, execution: input.response.execution)
 
         let adapter = adapterManager.adapter(for: input.tokenIn) as? ThorChainAdapter
 
@@ -67,6 +49,38 @@ final class USwapThorChainFinalQuoteBuilder: USwapFinalQuoteBuilder {
             transactionError: transactionError,
             toAddress: input.destinationAddress
         )
+    }
+
+    // How a settlement-chain sell (RUNE, TCY, RUJI, secured asset, CACAO) executes a
+    // `thorchain_deposit` route (matching Android `ThorChainDepositRoute.settlementTransfer`):
+    // - A route naming an inbound vault (e.g. Maya's THORChain inbound for RUNE, even when
+    //   `delivery.kind == "cosmos_memo"`) is a bank send to that vault carrying the memo.
+    // - A route naming no vault is a `MsgDeposit` on the chain itself, and MUST carry
+    //   `delivery.kind == "cosmos_memo"` (any other delivery without a vault is contradictory).
+    static func resolveKind(
+        tokenIn: Token,
+        execution: USwapMultiSwapApi.Execution?
+    ) throws -> (kind: ThorChainExecutable.Kind, memo: String) {
+        guard case let .thorchainDeposit(_, inboundAddress, memo, delivery, _, _, _, _) = execution else {
+            throw USwapMultiSwapProvider.SwapError.noTransactionData
+        }
+
+        guard !memo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw USwapMultiSwapProvider.SwapError.invalidTransactionData
+        }
+
+        let trimmedInbound = inboundAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        let network: ThorChainKit.Network = tokenIn.blockchainType == .mayaChain ? .mayaMainnet : .mainnet
+
+        if !trimmedInbound.isEmpty {
+            return try (.send(recipient: ThorChainKit.Address(trimmedInbound, network: network)), memo)
+        }
+
+        guard delivery.kind == Self.cosmosMemoDeliveryKind else {
+            throw USwapMultiSwapProvider.SwapError.invalidTransactionData
+        }
+
+        return try (.deposit(asset: Self.asset(token: tokenIn, network: network)), memo)
     }
 
     // The sold token's asset notation: the settlement coin for the native token, otherwise the

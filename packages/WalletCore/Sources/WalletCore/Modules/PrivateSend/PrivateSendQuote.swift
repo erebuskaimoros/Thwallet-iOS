@@ -44,6 +44,7 @@ public enum PrivateSendUnavailableReason: Error {
     case noRoute
     case exactOutputUnsupported
     case providerSuspended
+    case addressBlacklisted
     case networkError(Error)
     case tokenUnsupported
     // /v3/preview named no account to estimate the deposit against: nothing can be shown or sent.
@@ -95,6 +96,8 @@ extension PrivateSendUnavailableReason: UserFacingError {
             return "private_send.caution.exact_output_unsupported".localized
         case .providerSuspended:
             return "private_send.caution.provider_suspended".localized
+        case .addressBlacklisted:
+            return "swap.error.address_blacklisted".localized
         case .networkError:
             // The underlying transport error is deliberately not surfaced: it names hosts and
             // provider ids, and this is the one feature whose point is unlinkability.

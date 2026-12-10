@@ -41,6 +41,54 @@ public final class USwapAssetRepository {
         "mayachain-mainnet-v1": .mayaChain,
     ]
 
+    // TC Aggregator v3 `execution.chain` uses chain codes ("ETH", "BTC", "SOL", "BSC", …)
+    // rather than request `chainId` strings ("1", "bitcoin", "solana", "56").
+    public static let chainCodeBlockchainTypeMap: [String: BlockchainType] = [
+        "BTC": .bitcoin,
+        "BCH": .bitcoinCash,
+        "XEC": .ecash,
+        "LTC": .litecoin,
+        "DASH": .dash,
+        "DOGE": .dogecoin,
+        "ZEC": .zcash,
+        "XMR": .monero,
+        "ETH": .ethereum,
+        "BSC": .binanceSmartChain,
+        "POL": .polygon,
+        "MATIC": .polygon,
+        "AVAX": .avalanche,
+        "OP": .optimism,
+        "ARB": .arbitrumOne,
+        "GNO": .gnosis,
+        "FTM": .fantom,
+        "TRON": .tron,
+        "SOL": .solana,
+        "TON": .ton,
+        "BASE": .base,
+        "ZKSYNC": .zkSync,
+        "ROBINHOOD": .robinhood,
+        "ARC": .arc,
+        "CRO": .cronos,
+        "BLAST": .blast,
+        "MANTLE": .mantle,
+        "SEI": .seiEvm,
+        "HYPEREVM": .hyperEvm,
+        "XLM": .stellar,
+        "XRP": .xrp,
+        "NEAR": .near,
+        "ZANO": .zano,
+        "THOR": .thorChain,
+        "MAYA": .mayaChain,
+    ]
+
+    public static func blockchainType(forChain chain: String) -> BlockchainType? {
+        let trimmed = chain.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return blockchainTypeMap[trimmed]
+            ?? blockchainTypeMap[trimmed.lowercased()]
+            ?? chainCodeBlockchainTypeMap[trimmed.uppercased()]
+    }
+
     private static let expiration: TimeInterval = 60 * 60
 
     private let providerId: String
@@ -64,10 +112,11 @@ public final class USwapAssetRepository {
 
         do {
             let storedAssetMap = try storage.swapAssetMap(provider: providerId, as: String.self)
-            let assetMap = storedAssetMap.filter { includeAsset($0.value) }
+            let normalizedStored = Self.normalizeStoredAssetMap(storedAssetMap)
+            let assetMap = normalizedStored.filter { includeAsset($0.value) }
             let lastSyncTimestamp: TimeInterval?
 
-            if assetMap.count == storedAssetMap.count {
+            if assetMap.count == normalizedStored.count {
                 lastSyncTimestamp = try? storage.lastSyncTimetamp(provider: providerId)
             } else {
                 lastSyncTimestamp = nil
@@ -95,8 +144,9 @@ public final class USwapAssetRepository {
     }
 
     public func asset(token: Token) -> String? {
-        withState { state in
-            state.assetMap[token.tokenQuery.id.lowercased()]
+        let key = Self.catalogKey(tokenQuery: token.tokenQuery)
+        return withState { state in
+            state.assetMap[key]
         }
     }
 
@@ -171,6 +221,27 @@ private extension USwapAssetRepository {
 }
 
 extension USwapAssetRepository {
+    /// Canonical catalog key for a token query. EVM contract addresses are spelled checksummed by
+    /// the server and lowercase by the coin database; lowercasing keeps storage and lookup aligned
+    /// across both representations (and preserves compatibility with existing persisted rows).
+    static func catalogKey(tokenQuery: TokenQuery) -> String {
+        if tokenQuery.blockchainType.isEvm, case let .eip20(address) = tokenQuery.tokenType {
+            return TokenQuery(blockchainType: tokenQuery.blockchainType, tokenType: .eip20(address: address.lowercased())).id.lowercased()
+        }
+        return tokenQuery.id.lowercased()
+    }
+
+    /// Re-keys stored catalog rows on load so rows persisted under checksummed EVM addresses before
+    /// case-normalization are still found by wallet token lookups.
+    static func normalizeStoredAssetMap(_ stored: [String: String]) -> [String: String] {
+        var normalized = [String: String](minimumCapacity: stored.count)
+        for (rawKey, value) in stored {
+            let key = TokenQuery(id: rawKey).map(Self.catalogKey(tokenQuery:)) ?? rawKey.lowercased()
+            normalized[key] = value
+        }
+        return normalized
+    }
+
     static func assetMap(
         tokens: [USwapMultiSwapApi.Token],
         includeAsset: (String) -> Bool
@@ -192,7 +263,7 @@ extension USwapAssetRepository {
                 address: token.address,
                 ticker: token.ticker
             ) {
-                assetMap[tokenQuery.id.lowercased()] = token.identifier
+                assetMap[catalogKey(tokenQuery: tokenQuery)] = token.identifier
             }
         }
 
@@ -208,7 +279,7 @@ private extension USwapAssetRepository {
             let tokenType: TokenType
 
             if let address, !address.isEmpty {
-                tokenType = .eip20(address: address)
+                tokenType = .eip20(address: blockchainType.isEvm ? address.lowercased() : address)
             } else {
                 tokenType = .native
             }

@@ -34,7 +34,7 @@ extension WidgetCoinEventHandler: IEventHandler {
         default: ()
         }
 
-        guard let coinUid, let coin = try? marketKit.fullCoins(coinUids: [coinUid]).first?.coin else {
+        guard let coinUid, CoinDeepLinkMatcher.isValidUid(coinUid), let coin = try? marketKit.fullCoins(coinUids: [coinUid]).first?.coin else {
             throw EventHandler.HandleError.noSuitableHandler
         }
 

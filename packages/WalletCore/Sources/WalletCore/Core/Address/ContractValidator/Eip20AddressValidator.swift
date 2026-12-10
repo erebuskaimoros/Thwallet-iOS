@@ -76,6 +76,15 @@ extension Eip20AddressValidator: IContractAddressValidator {
             defaultBlockParameter: .latest
         )
 
+        return try Self.parseClearResponse(responseData)
+    }
+
+    static func parseClearResponse(_ responseData: Data) throws -> Bool {
+        // The methods return a single ABI-encoded bool; anything else is an answer we cannot trust as "clear"
+        guard responseData.count == 32 else {
+            throw ContractAddressValidatorChain.CheckError.invalidResponse
+        }
+
         return !responseData.contains(0x01)
     }
 }

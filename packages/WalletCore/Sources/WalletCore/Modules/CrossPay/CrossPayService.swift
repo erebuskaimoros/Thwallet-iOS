@@ -76,14 +76,19 @@ public final class CrossPayService {
             throw Self.error(rateNetworkError: error, tokenOut: tokenOut)
         }
 
-        // Every route delivers the identical requested output, so the cheapest deposit wins.
-        let sellAmounts = result.quotes.compactMap(\.sellAmount)
-
-        guard let sellAmount = sellAmounts.min() else {
+        guard let best = Self.bestRoute(quotes: result.quotes), let sellAmount = best.sellAmount else {
             throw Self.error(providerErrors: result.providerErrors, tokenOut: tokenOut) ?? .noRoute
         }
 
         return sellAmount
+    }
+
+    /// Among exact-output routes with a positive deposit amount, picks the one with the lowest
+    /// `exactOutputCost` (`expectedSellAmount` when positive, else `sellAmount`).
+    static func bestRoute(quotes: [USwapMultiSwapApi.RateQuote]) -> USwapMultiSwapApi.RateQuote? {
+        quotes
+            .filter { ($0.sellAmount ?? 0) > 0 }
+            .min { ($0.exactOutputCost ?? .greatestFiniteMagnitude) < ($1.exactOutputCost ?? .greatestFiniteMagnitude) }
     }
 
     // No side effects: prices the route for the confirmation screen (re-run silently every
@@ -112,6 +117,7 @@ public final class CrossPayService {
             throw CrossPayError.commitFailed
         }
 
+        let sessionId = UUID().uuidString
         let swapRequest = USwapMultiSwapApi.SwapRequest(
             sellAsset: sellAsset,
             buyAsset: buyAsset,
@@ -122,7 +128,8 @@ public final class CrossPayService {
             destinationAddress: request.recipient,
             // Omitted: the app builds the transfer itself, the provider has no use for it.
             sourceAddress: nil,
-            refundAddress: refundAddress
+            refundAddress: refundAddress,
+            sessionId: sessionId
             // No `networkFee`: the deposit is a plain transfer built and priced locally.
         )
 
@@ -180,7 +187,8 @@ public final class CrossPayService {
             stubDepositAddress: stubDepositAddress,
             refundAddress: refundAddress,
             estimatedTime: response.estimatedTime,
-            previewedAt: Date()
+            previewedAt: Date(),
+            sessionId: sessionId
         )
     }
 
@@ -195,7 +203,7 @@ public final class CrossPayService {
         let commit: USwapMultiSwapApi.CommitResponse
 
         do {
-            commit = try await api.commit(.init(previewToken: preview.previewToken))
+            commit = try await api.commit(.init(previewToken: preview.previewToken, sessionId: preview.sessionId))
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -214,9 +222,9 @@ public final class CrossPayService {
             throw CrossPayError.commitFailed
         }
 
-        // `execution.chain` is a chain id ("56") or name ("bsc"): only a recognised chain that
-        // resolves to a DIFFERENT blockchain is a mismatch.
-        if let executionBlockchainType = USwapAssetRepository.blockchainTypeMap[chain], executionBlockchainType != request.tokenIn.blockchainType {
+        // TC Aggregator v3 `execution.chain` uses chain codes ("ETH", "BTC", "SOL", …), while
+        // legacy payloads may send chain IDs ("1", "bitcoin"). Resolve both forms.
+        if let executionBlockchainType = USwapAssetRepository.blockchainType(forChain: chain), executionBlockchainType != request.tokenIn.blockchainType {
             throw CrossPayError.commitFailed
         }
 
@@ -270,52 +278,82 @@ public final class CrossPayService {
 
     // Reports the broadcast hash to the backend. Best-effort for the caller: /v3/track carries the
     // hash as a fallback.
-    public func reportSigned(uuid: String, inboundTxHash: String) async throws {
-        _ = try await api.signed(.init(uuid: uuid, inboundTxHash: inboundTxHash))
+    public func reportSigned(uuid: String, inboundTxHash: String, sessionId: String? = nil) async throws {
+        _ = try await api.signed(.init(uuid: uuid, inboundTxHash: inboundTxHash, sessionId: sessionId))
     }
 }
 
 private extension CrossPayService {
-    static func error(providerErrors: [USwapMultiSwapApi.ProviderError], tokenOut: Token) -> CrossPayError? {
-        let outOfRange = providerErrors.filter { $0.errorCode == "amountOutOfRange" }
+    static func nonEmpty(_ string: String?) -> String? {
+        string.flatMap { $0.isEmpty ? nil : $0 }
+    }
+}
 
-        if let minimum = outOfRange.compactMap(\.minimumAmount).min() {
+extension CrossPayService {
+    static func error(providerErrors: [USwapMultiSwapApi.ProviderError], tokenOut: Token) -> CrossPayError? {
+        if providerErrors.contains(where: { $0.errorCode == USwapMultiSwapApi.addressBlacklistedErrorCode }) {
+            return .addressBlacklisted
+        }
+
+        let minimumCodes: Set<String> = ["amountOutOfRange", "amountTooSmall"]
+        if let minimum = providerErrors
+            .filter({ $0.errorCode.map(minimumCodes.contains) ?? false })
+            .compactMap(\.minimumAmount)
+            .min()
+        {
             return .belowMinimum(amount: minimum, token: tokenOut)
         }
 
-        if let maximum = outOfRange.compactMap(\.maximumAmount).max() {
+        let maximumCodes: Set<String> = ["amountOutOfRange", "amountTooBig"]
+        if let maximum = providerErrors
+            .filter({ $0.errorCode.map(maximumCodes.contains) ?? false })
+            .compactMap(\.maximumAmount)
+            .max()
+        {
             return .aboveMaximum(amount: maximum, token: tokenOut)
         }
 
-        let routeLevelCodes: Set<String> = ["amountOutOfRange", "routeNotFound"]
+        if providerErrors.contains(where: { $0.errorCode == "providerSuspended" || $0.errorCode == "assetSuspended" }) {
+            return .providerSuspended
+        }
+
+        if providerErrors.contains(where: { $0.errorCode == "rateExpired" }) {
+            return .previewExpired
+        }
+
+        let routeLevelCodes: Set<String> = ["amountOutOfRange", "amountTooSmall", "amountTooBig", "routeNotFound", "fixedRateUnavailable"]
         let recognised = providerErrors.contains { providerError in providerError.errorCode.map(routeLevelCodes.contains) ?? false }
 
         return recognised ? .noRoute : nil
     }
 
-    static func nonEmpty(_ string: String?) -> String? {
-        string.flatMap { $0.isEmpty ? nil : $0 }
-    }
-
     static func error(rateNetworkError: Error, tokenOut: Token) -> CrossPayError {
-        guard let responseError = rateNetworkError as? NetworkManager.ResponseError else {
+        if USwapMultiSwapApi.isAddressBlacklisted(rateNetworkError) {
+            return .addressBlacklisted
+        }
+
+        guard let statusCode = USwapMultiSwapApi.httpStatusCode(from: rateNetworkError) else {
             return .networkError(rateNetworkError)
         }
 
-        if responseError.statusCode == 503 {
+        if statusCode == 503 {
             return .providerSuspended
         }
 
-        let providerErrors = USwapMultiSwapApi.rateProviderErrors(json: responseError.json)
+        let providerErrors = USwapMultiSwapApi.rateProviderErrors(json: USwapMultiSwapApi.responseJson(from: rateNetworkError))
 
         guard !providerErrors.isEmpty else {
-            return .networkError(rateNetworkError)
+            return statusCode == 404 ? .noRoute : .networkError(rateNetworkError)
         }
 
         return error(providerErrors: providerErrors, tokenOut: tokenOut) ?? .noRoute
     }
 
     static func error(networkError: Error, tokenOut: Token) -> CrossPayError {
+        if USwapMultiSwapApi.isAddressBlacklisted(networkError) {
+            return .addressBlacklisted
+        }
+
         // A failed /v3/commit: the server's discriminator first (the price moved / the token is stale),
         // then the provider refusal it may carry (same fields as a /v3/rate providerError), then the
         // HTTP status. Anything else is a refusal with no authored reason beyond "could not start".
@@ -336,12 +374,16 @@ private extension CrossPayService {
             return commitError.httpStatus == 503 ? .providerSuspended : .commitRejected
         }
 
-        guard let responseError = networkError as? NetworkManager.ResponseError else {
+        guard let statusCode = USwapMultiSwapApi.httpStatusCode(from: networkError) else {
             return .networkError(networkError)
         }
 
-        if responseError.statusCode == 503 {
+        if statusCode == 503 {
             return .providerSuspended
+        }
+
+        if statusCode == 409 {
+            return .previewExpired
         }
 
         // A failed /v3/preview carries the provider error as its body, same fields as /v3/rate's
@@ -352,7 +394,7 @@ private extension CrossPayService {
             return reason
         }
 
-        if responseError.statusCode == 404 {
+        if statusCode == 404 {
             return .noRoute
         }
 

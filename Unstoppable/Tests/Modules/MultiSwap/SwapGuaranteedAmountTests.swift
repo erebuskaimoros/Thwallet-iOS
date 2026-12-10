@@ -117,7 +117,7 @@ extension SwapGuaranteedAmountTests {
     private struct StubSubProvider: USwapSubProvider {
         let response: USwapMultiSwapApi.SwapResponse
 
-        var info: USwapProviderInfo { .quickEx }
+        var info: USwapProviderInfo { .near }
         var syncPublisher: AnyPublisher<Void, Never>? { nil }
 
         func slippageSupported(tokenIn _: Token, tokenOut _: Token) -> Bool { true }

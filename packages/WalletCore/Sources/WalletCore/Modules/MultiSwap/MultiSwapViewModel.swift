@@ -5,8 +5,6 @@ import MarketKit
 import RxSwift
 
 public class MultiSwapViewModel: ObservableObject {
-    private let autoRefreshDuration: Double = 20
-
     private var cancellables = Set<AnyCancellable>()
     private var disposeBag = DisposeBag()
     private var providerCancellables = Set<AnyCancellable>()
@@ -15,9 +13,15 @@ public class MultiSwapViewModel: ObservableObject {
     private var defaultTokensTask: AnyTask?
     private var rateInCancellable: AnyCancellable?
     private var rateOutCancellable: AnyCancellable?
-    private var timer: Timer?
     private var autoQuotingEnabled = true
     private var quotesInterrupted = false
+    // Shared across rate -> preview -> commit -> signed for the current swap pair (`X-Session-Id`).
+    internal private(set) var swapSessionId = UUID().uuidString
+    // Monotonically increasing generation for quote rounds: any round finishing from a superseded
+    // generation is dropped even if cancellation raced its MainActor hop.
+    private var quoteGeneration: UInt64 = 0
+    private var validationTask: Task<Void, Never>?
+    private var validationId: UUID?
 
     private var balanceDisposeBag = DisposeBag()
 
@@ -110,8 +114,8 @@ public class MultiSwapViewModel: ObservableObject {
             }
 
             if let internalTokenIn {
-                coinPriceIn = marketKit.coinPrice(coinUid: internalTokenIn.coin.uid, currencyCode: currency.code)
-                rateInCancellable = marketKit.coinPricePublisher(coinUid: internalTokenIn.coin.uid, currencyCode: currency.code)
+                coinPriceIn = marketKit.freshCoinPrice(coinUid: internalTokenIn.coin.uid, currencyCode: currency.code)
+                rateInCancellable = marketKit.freshCoinPricePublisher(coinUid: internalTokenIn.coin.uid, currencyCode: currency.code)
                     .receive(on: DispatchQueue.main)
                     .sink { [weak self] price in self?.coinPriceIn = price }
             } else {
@@ -147,6 +151,7 @@ public class MultiSwapViewModel: ObservableObject {
 
             priceFlipped = false
             internalUserSelectedProviderId = nil
+            rotateSessionId()
 
             syncQuotes()
         }
@@ -169,8 +174,8 @@ public class MultiSwapViewModel: ObservableObject {
             }
 
             if let internalTokenOut {
-                rateOut = marketKit.coinPrice(coinUid: internalTokenOut.coin.uid, currencyCode: currency.code)?.value
-                rateOutCancellable = marketKit.coinPricePublisher(coinUid: internalTokenOut.coin.uid, currencyCode: currency.code)
+                rateOut = marketKit.freshCoinPrice(coinUid: internalTokenOut.coin.uid, currencyCode: currency.code)?.value
+                rateOutCancellable = marketKit.freshCoinPricePublisher(coinUid: internalTokenOut.coin.uid, currencyCode: currency.code)
                     .receive(on: DispatchQueue.main)
                     .sink { [weak self] price in self?.rateOut = price.value }
             } else {
@@ -207,6 +212,7 @@ public class MultiSwapViewModel: ObservableObject {
 
             priceFlipped = false
             internalUserSelectedProviderId = nil
+            rotateSessionId()
 
             syncQuotes()
         }
@@ -337,19 +343,9 @@ public class MultiSwapViewModel: ObservableObject {
 
             syncCurrentQuote()
 
-            timer?.invalidate()
-            nextQuoteTime = nil
-
-            if !quotes.isEmpty {
-                nextQuoteTime = Date().timeIntervalSince1970 + autoRefreshDuration
-
-                if autoQuotingEnabled {
-                    timer = Timer.scheduledTimer(withTimeInterval: autoRefreshDuration, repeats: false) { [weak self] _ in
-                        self?.syncQuotes(silent: true)
-                    }
-                }
-            }
-
+            // TC Aggregator v3 (#5 §1) limits POST /v3/rate to 60 req/min per IP and explicitly
+            // advises against timer-based /v3/rate polling. The confirmation screen refreshes the
+            // selected route via unthrottled POST /v3/preview instead.
             didUpdateQuotes()
         }
     }
@@ -366,7 +362,9 @@ public class MultiSwapViewModel: ObservableObject {
 
     @Published public var quoting = false
     @Published public var validatingProvider = false
-    private var nextQuoteTime: Double?
+    // The quote validated by the user right before opening confirmation (or external recipient entry),
+    // so an intervening quote refresh cannot replace the route underneath confirmation.
+    var confirmationQuote: Quote?
 
     @Published var priceImpact: Decimal?
 
@@ -769,12 +767,18 @@ public class MultiSwapViewModel: ObservableObject {
             return
         }
 
-        guard let coinPriceIn, let fiatAmountIn, let tokenIn else {
+        guard let coinPriceIn, coinPriceIn.value > 0, let fiatAmountIn, let tokenIn else {
             amountIn = nil
             return
         }
 
-        amountIn = (fiatAmountIn / coinPriceIn.value).roundedDown(decimal: customDecimals ?? tokenIn.decimals)
+        let converted = fiatAmountIn / coinPriceIn.value
+        guard !converted.isNaN, converted.isFinite else {
+            amountIn = nil
+            return
+        }
+
+        amountIn = converted.roundedDown(decimal: customDecimals ?? tokenIn.decimals)
     }
 
     private func syncFiatAmountIn() {
@@ -782,21 +786,21 @@ public class MultiSwapViewModel: ObservableObject {
             return
         }
 
-        guard let coinPriceIn, let amountIn else {
+        guard let coinPriceIn, let amountIn, let product = BaseFiatService.fiatValue(amount: amountIn, price: coinPriceIn.value) else {
             fiatAmountIn = nil
             return
         }
 
-        fiatAmountIn = (amountIn * coinPriceIn.value).rounded(decimal: 2)
+        fiatAmountIn = product.rounded(decimal: 2)
     }
 
     private func syncFiatAmountOut() {
-        guard let rateOut, let amountOut else {
+        guard let rateOut, let amountOut, let product = BaseFiatService.fiatValue(amount: amountOut, price: rateOut) else {
             fiatAmountOut = nil
             return
         }
 
-        fiatAmountOut = (amountOut * rateOut).rounded(decimal: 2)
+        fiatAmountOut = product.rounded(decimal: 2)
     }
 
     func syncPriceImpact() {
@@ -809,6 +813,8 @@ public class MultiSwapViewModel: ObservableObject {
     }
 
     func syncQuotes(silent: Bool = false) {
+        quoteGeneration &+= 1
+        let generation = quoteGeneration
         quotesTask = nil
         quotesInterrupted = false
 
@@ -838,21 +844,53 @@ public class MultiSwapViewModel: ObservableObject {
 
         let roundKey = currentRoundKey
         let fetchQuote = quoteFetcher()
+        let useBatching = usesBatchedRateQuoting
+        let sessionId = swapSessionId
 
         quotesTask = Task { [weak self, validProviders] in
-            let optionalQuotes: [Quote?] = await withTaskGroup(of: Quote?.self) { group in
-                for provider in validProviders {
+            let fetchedQuotes: [Quote] = await withTaskGroup(of: [Quote].self) { group in
+                let partition: USwapRateBatcher.Partition = if useBatching {
+                    USwapRateBatcher.partition(providers: validProviders, tokenIn: internalTokenIn, tokenOut: internalTokenOut)
+                } else {
+                    USwapRateBatcher.Partition(batches: [], standalone: validProviders)
+                }
+
+                for batch in partition.batches {
+                    group.addTask {
+                        let batchTask = Task {
+                            await USwapRateBatcher.execute(
+                                batch: batch,
+                                tokenIn: internalTokenIn,
+                                tokenOut: internalTokenOut,
+                                amountIn: amountIn,
+                                sessionId: sessionId
+                            )
+                        }
+
+                        let timeoutTask = Task {
+                            try await Task.sleep(seconds: 15)
+                            batchTask.cancel()
+                        }
+
+                        return await withTaskCancellationHandler {
+                            let quotes = await batchTask.value
+                            timeoutTask.cancel()
+                            return quotes
+                        } onCancel: {
+                            batchTask.cancel()
+                            timeoutTask.cancel()
+                        }
+                    }
+                }
+
+                for provider in partition.standalone {
                     group.addTask {
                         do {
                             let quoteTask = Task {
                                 try await fetchQuote(provider, internalTokenIn, internalTokenOut, amountIn)
                             }
 
-                            // Per-provider quote timeout. Must exceed uswap-server's own budget
-                            // (12s per provider / 15s overall) or slow-but-valid cross-chain
-                            // aggregators — LI.FI, Jupiter — get cancelled mid-quote and surface as
-                            // `explicitlyCancelled` (e.g. an ETH→Tron TRC-20 route that legitimately
-                            // takes several seconds). 5s was cutting those off.
+                            // Per-provider quote timeout (must exceed backend's 12s/15s budget).
                             let timeoutTask = Task {
                                 try await Task.sleep(seconds: 15)
                                 quoteTask.cancel()
@@ -862,33 +900,33 @@ public class MultiSwapViewModel: ObservableObject {
                                 let quote = try await quoteTask.value
                                 timeoutTask.cancel()
 
-                                return Quote(provider: provider, quote: quote)
+                                return [Quote(provider: provider, quote: quote)]
                             } onCancel: {
                                 quoteTask.cancel()
                                 timeoutTask.cancel()
                             }
                         } catch {
                             print("QUOTE ERROR: \(provider.id): \(error)")
-                            return nil
+                            return []
                         }
                     }
                 }
 
-                var quotes = [Quote?]()
+                var quotes = [Quote]()
 
-                for await quote in group {
-                    quotes.append(quote)
+                for await batchQuotes in group {
+                    quotes.append(contentsOf: batchQuotes)
                 }
 
                 return quotes
             }
 
-            let quotes = optionalQuotes.compactMap { $0 }.sorted { $0.quote.expectedBuyAmount > $1.quote.expectedBuyAmount }
+            let quotes = fetchedQuotes.sorted { $0.quote.expectedBuyAmount > $1.quote.expectedBuyAmount }
             let decorated = Self.decorated(quotes: quotes)
 
             if !Task.isCancelled {
                 await MainActor.run { [weak self, decorated] in
-                    guard let self, !Task.isCancelled else {
+                    guard let self, !Task.isCancelled, Self.isCurrentGeneration(generation, activeGeneration: self.quoteGeneration) else {
                         return
                     }
 
@@ -930,12 +968,30 @@ public class MultiSwapViewModel: ObservableObject {
         }
     }
 
+    // Batched POST /v3/rate quoting is used on the Standard swap tab; SplitSwapViewModel disables it
+    // because split quotes call `ISplitSwapProvider.splitQuote` via `quoteFetcher()`.
+    var usesBatchedRateQuoting: Bool {
+        true
+    }
+
     var suggestedPathEnabled: Bool {
         true
     }
 
     public func reset() {
+        confirmationQuote = nil
+        rotateSessionId()
         amountIn = nil
+    }
+
+    /// Starts a fresh `X-Session-Id` after a swap completes (direct, external-recipient, or split)
+    /// or when the swap pair changes so subsequent quotes are not correlated with a finished order.
+    public func rotateSessionId() {
+        swapSessionId = UUID().uuidString
+    }
+
+    static func isCurrentGeneration(_ generation: UInt64, activeGeneration: UInt64) -> Bool {
+        generation == activeGeneration
     }
 
     private func syncPrice() {
@@ -987,6 +1043,7 @@ public extension MultiSwapViewModel {
         let internalTokenIn = internalTokenIn
         self.internalTokenIn = internalTokenOut
         internalTokenOut = internalTokenIn
+        rotateSessionId()
 
         if enteringFiat {
             fiatAmountIn = currentFiatAmountOut
@@ -1027,9 +1084,9 @@ public extension MultiSwapViewModel {
 
     func stopAutoQuoting() {
         autoQuotingEnabled = false
-        timer?.invalidate()
 
         if quotesTask != nil {
+            quoteGeneration &+= 1
             quotesTask = nil
             quotesInterrupted = true
             quoting = false
@@ -1039,41 +1096,44 @@ public extension MultiSwapViewModel {
     func autoQuoteIfRequired() {
         autoQuotingEnabled = true
 
+        // Only finish a quote round that was interrupted while a sheet/tab was open — never poll
+        // `/v3/rate` on a timer (60 req/min per-IP limit on TC Aggregator v3).
         if quotesInterrupted {
             syncQuotes(silent: !quotes.isEmpty)
-            return
-        }
-
-        guard !quoting, let nextQuoteTime else {
-            return
-        }
-
-        let now = Date().timeIntervalSince1970
-
-        if now > nextQuoteTime {
-            syncQuotes(silent: true)
-        } else {
-            timer?.invalidate()
-            timer = Timer.scheduledTimer(withTimeInterval: nextQuoteTime - now, repeats: false) { [weak self] _ in
-                self?.syncQuotes(silent: true)
-            }
         }
     }
 
-    internal func validateAndProceed(onSuccess: @escaping () -> Void, onRiskDetected: @escaping (AmlRiskResult) -> Void) {
+    /// Both callbacks receive the quote that was validated, so the confirmation opens on that route and
+    /// never on a `currentQuote` a refresh replaced while the check was running.
+    /// `onDiscarded` is called when the result is dropped because the inputs changed during the check, so the
+    /// caller can resume the auto quoting it stopped; it is not called for a cancelled or superseded run.
+    @MainActor
+    internal func validateAndProceed(
+        onSuccess: @escaping (Quote) -> Void,
+        onRiskDetected: @escaping (AmlRiskResult, Quote) -> Void,
+        onDiscarded: @escaping () -> Void = {}
+    ) {
         guard let currentQuote, let tokenIn = internalTokenIn else {
             return
         }
 
+        let validatedQuote = currentQuote
+        let validatedInputs = (tokenIn: internalTokenIn, tokenOut: internalTokenOut, amountIn: amountIn, key: currentQuote.key)
+
+        // a run still in flight is superseded, by the debug shortcut too, so only one result is ever delivered
+        cancelValidation()
+
         if let debuggingResult = localStorage.debuggingAmlCheckResult {
-            onRiskDetected(debuggingResult)
+            onRiskDetected(debuggingResult, validatedQuote)
             return
         }
 
+        let validationId = UUID()
+        self.validationId = validationId
         validatingProvider = true
         let amountIn = amountIn ?? 0
 
-        Task { [weak self, provider = currentQuote.provider] in
+        validationTask = Task { [weak self, provider = currentQuote.provider] in
             let hasNetworkError: Bool
             let trusted: Bool?
 
@@ -1085,28 +1145,56 @@ public extension MultiSwapViewModel {
                 hasNetworkError = true
             }
 
-            guard let self else { return }
+            // The task runs on the main actor: from here on there is no suspension point, so the id check,
+            // the state reset and the callbacks happen in one stretch.
+            // Cancelled or superseded: whoever did that already cleared the state.
+            guard let self, self.validationId == validationId else {
+                return
+            }
 
-            await MainActor.run {
-                self.validatingProvider = false
+            self.validationId = nil
+            validationTask = nil
+            validatingProvider = false
 
-                guard !hasNetworkError else {
-                    onRiskDetected(.networkError)
-                    return
-                }
+            let currentInputs = (tokenIn: internalTokenIn, tokenOut: internalTokenOut, amountIn: self.amountIn, key: self.currentQuote?.key)
 
-                guard let trusted else {
-                    onRiskDetected(.unprocessed)
-                    return
-                }
+            guard currentInputs.tokenIn == validatedInputs.tokenIn, currentInputs.tokenOut == validatedInputs.tokenOut,
+                  currentInputs.amountIn == validatedInputs.amountIn, currentInputs.key == validatedInputs.key
+            else {
+                onDiscarded()
+                return
+            }
 
-                if trusted {
-                    onSuccess()
-                } else {
-                    onRiskDetected(.dirty)
-                }
+            guard !hasNetworkError else {
+                onRiskDetected(.networkError, validatedQuote)
+                return
+            }
+
+            guard let trusted else {
+                onRiskDetected(.unprocessed, validatedQuote)
+                return
+            }
+
+            if trusted {
+                onSuccess(validatedQuote)
+            } else {
+                onRiskDetected(.dirty, validatedQuote)
             }
         }
+    }
+
+    /// Drops the running provider check, if any: its result never reaches the callbacks, and the button
+    /// leaves its validating state.
+    @MainActor
+    internal func cancelValidation() {
+        guard validationId != nil else {
+            return
+        }
+
+        validationTask?.cancel()
+        validationTask = nil
+        validationId = nil
+        validatingProvider = false
     }
 
     var sortedQuotes: [Quote] {
@@ -1199,6 +1287,10 @@ extension MultiSwapViewModel {
         public let provider: IMultiSwapProvider
         public let quote: MultiSwapQuote
         let timeState: SwapTimeState?
+
+        var key: String {
+            provider.id
+        }
     }
 
     enum SwapTimeValue: Equatable {

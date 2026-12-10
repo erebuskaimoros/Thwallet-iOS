@@ -61,9 +61,9 @@ struct UnstoppableApp: App {
     // Wired after Core.initApp because every piece reads Core.shared. Left unwired,
     // Core.privateSendService stays nil and the private send toggle is simply never shown.
     private static func initPrivateSend() {
-        // One API instance for the whole private send stack, built the same way the swap providers
-        // build theirs (AppConfig.swapApiUrl + AppConfig.uswapApiKey).
-        let uSwapApi = SwapProviderResolver.uSwapApi(networkManager: Core.shared.networkManager)
+        // Reuse Core.shared.uSwapApi so provider discovery, refund contacts, swaps, private send,
+        // and cross-pay coalesce their GET /v3/providers traffic onto one shared client.
+        let uSwapApi = Core.shared.uSwapApi
 
         // The token manager's source of confidential provider ids, built as a single instance: a
         // second registry would double the GET /v3/providers traffic and could disagree about which

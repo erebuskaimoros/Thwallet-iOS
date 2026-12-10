@@ -312,22 +312,19 @@ class BaseThorChainMultiSwapProvider: IMultiSwapProvider {
     }
 
     func track(swap: Swap) async throws -> Swap {
-        // A record carrying a backend order id was written by the USwap-backed provider that shares
-        // this id upstream: track it by that order, as USwap does.
+        // A record carrying a backend order id (`uuid`) is tracked through POST /v3/track.
         if let providerSwapId = swap.providerSwapId, !providerSwapId.isEmpty {
             return try await tracker.track(swap: swap, request: .swap(uuid: providerSwapId, inboundTxHash: swap.txHash))
         }
 
-        // Native THORChain swaps aren't recorded by the backend → the stateless reader.
-        return try await tracker.track(
+        // Native direct THORChain swaps have no aggregator `uuid` -> track directly against
+        // THORNode GET {baseUrl}/tx/status/{hash} (POST /v3/track/thorchain does not exist in v3).
+        return await ThorNodeSwapTracker.track(
             swap: swap,
-            request: .thorchain(
-                providerId: swap.providerId,
-                toAddress: swap.toAddress,
-                inboundTxHash: swap.txHash,
-                fromAsset: assetMap[swap.tokenIn.tokenQuery.id.lowercased()],
-                toAsset: assetMap[swap.tokenOut.tokenQuery.id.lowercased()]
-            )
+            baseUrl: baseUrl,
+            networkManager: networkManager,
+            expectedFromAsset: assetMap[swap.tokenIn.tokenQuery.id.lowercased()],
+            expectedToAsset: assetMap[swap.tokenOut.tokenQuery.id.lowercased()]
         )
     }
 

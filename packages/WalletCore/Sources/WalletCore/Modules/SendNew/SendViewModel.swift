@@ -75,13 +75,18 @@ public class SendViewModel: ObservableObject {
         }
     }
 
-    public init(sendData: SendData, address: String? = nil) {
+    public init(sendData: SendData, address: String? = nil, feePriority: FeePriority? = nil) {
         handler = SendHandlerFactory.handler(sendData: sendData)
         currency = currencyManager.baseCurrency
         self.address = address
 
         if let handler {
-            transactionService = TransactionServiceFactory.transactionService(sendData: sendData, baseToken: handler.baseToken, initialTransactionSettings: handler.initialTransactionSettings)
+            transactionService = TransactionServiceFactory.transactionService(
+                sendData: sendData,
+                baseToken: handler.baseToken,
+                initialTransactionSettings: handler.initialTransactionSettings,
+                feePriority: feePriority ?? sendData.feePriority
+            )
         } else {
             transactionService = nil
         }
@@ -215,7 +220,9 @@ public extension SendViewModel {
             do {
                 try await transactionService?.sync()
 
-                let _sendData = try await handler.sendData(transactionSettings: transactionService?.transactionSettings)
+                // Read on the main actor, where the transaction services commit and the UI edits them.
+                let transactionSettings = await MainActor.run { transactionService?.transactionSettings }
+                let _sendData = try await handler.sendData(transactionSettings: transactionSettings)
 
                 await self?.syncRates(coins: [handler.baseToken.coin] + _sendData.rateCoins)
 

@@ -44,12 +44,11 @@ public class SwapProviderFactory {
         return nil
     }
 
-    /// Covers only the Stellar history-only entry (STELLARBROKER). It stays registered and resolves
-    /// through `provider(id:)` for tracking, but is never quoted; the server may still list the id.
-    private static let retiredProviderIds: Set<String> = [USwapProviderInfo.stellarBroker.id]
+    /// History-only providers whose ids are no longer active on TC Aggregator v3.
+    private static let retiredProviderIds: Set<String> = []
 
-    /// History only: swaps made through the former client-quoted providers. These ids resolve to no
-    /// provider, so they are never quoted and never tracked; the name keeps old records readable.
+    /// History only: swaps made through former client-quoted or removed Unstoppable-backend providers.
+    /// These ids resolve to no provider, so they are never quoted; the name keeps old records readable.
     private static let retiredProviderNames: [String: String] = [
         "UNISWAP_V3": "Uniswap",
         "PANCAKESWAP": "PancakeSwap",
@@ -57,6 +56,21 @@ public class SwapProviderFactory {
         "uniswap": "Uniswap",
         "pancake": "PancakeSwap",
         "quickswap": "QuickSwap",
+        "NEAR_CONFIDENTIAL": "Near Confidential",
+        "QUICKEX": "QuickEx",
+        "LETSEXCHANGE": "LetsExchange",
+        "STEALTHEX": "StealthEX",
+        "SWAPUZ": "Swapuz",
+        "EXOLIX": "Exolix",
+        "CCE": "CCE Cash",
+        "SOROSWAP": "Soroswap",
+        "AQUARIUS": "Aquarius",
+        "STELLARBROKER": "StellarBroker",
+        "PEGASUS": "PegasusSwap",
+        "LIZEX": "Lizex",
+        "BITANIA": "Bitania",
+        "XSWAP": "XSwap",
+        "THORCHAIN_MEMOLESS": "THORChain Memoless",
     ]
 
     // The ordinary swap screen must never offer a retired provider. Not automatic: a registered
@@ -92,45 +106,29 @@ public enum SwapProviderResolver: ISwapProviderResolver {
 
     private static let entries: [String: Entry] = Dictionary(
         uniqueKeysWithValues: [
-            defaultUSwapEntry(info: .near),
-            // Also resolves private send rows for tracking — without this entry
-            // SwapHistoryManager._sync() skips the row and a private send never leaves pending.
-            defaultUSwapEntry(info: .nearConfidential),
-            quickExUSwapEntry(info: .quickEx),
-            defaultUSwapEntry(info: .letsExchange),
-            defaultUSwapEntry(info: .stealthex),
-            defaultUSwapEntry(info: .swapuz),
-            exolixUSwapEntry(info: .exolix),
-            defaultUSwapEntry(info: .cce),
-            barterUSwapEntry(info: .barter),
-            stellarUSwapEntry(info: .soroswap),
-            stellarUSwapEntry(info: .aquarius),
-            stellarUSwapEntry(info: .stellarDex),
-            historyUSwapEntry(info: .stellarBroker),
-            oneInchUSwapEntry(info: .oneInch),
-            uniswapUSwapEntry(info: .uniswap),
-            // Thwallet: THORChain is quoted natively from THORNode with no wallet affiliate
-            // (ThorChainAffiliatePolicy), never through the USwap backend. Maya stays on USwap.
-            nativeThorChainEntry(info: .thorChain),
+            thorChainUSwapEntry(info: .thorChain),
             thorChainUSwapEntry(info: .maya),
-            defaultUSwapEntry(info: .pegasus),
+            defaultUSwapEntry(info: .near),
+            lifiUSwapEntry(info: .lifi),
             defaultUSwapEntry(info: .circle),
             jupiterUSwapEntry(info: .jupiter),
-            lifiUSwapEntry(info: .lifi),
+            oneInchUSwapEntry(info: .oneInch),
+            barterUSwapEntry(info: .barter),
+            uniswapUSwapEntry(info: .uniswap),
+            pancakeSwapUSwapEntry(info: .pancakeSwap),
+            stellarUSwapEntry(info: .stellarDex),
             axelarUSwapEntry(info: .axelarIts),
-            defaultUSwapEntry(info: .lizex),
-            defaultUSwapEntry(info: .bitania),
-            defaultUSwapEntry(info: .xswap),
+            houdiniPrivateUSwapEntry(info: .houdiniPrivate),
         ].map { entry in
             (entry.info.id, entry)
         }
     )
 
-    // Accessible so the app can build the same USwap API instance for the private send stack
-    // instead of duplicating the base URL / api key construction.
+    // Accessible so Core and the app can build a single shared USwap API instance for all swap,
+    // provider-manager, refund-contact, private-send, and cross-pay callers.
     public static func uSwapApi(networkManager: NetworkManager) -> USwapMultiSwapApi {
         guard let baseURL = URL(string: "\(AppConfig.swapApiUrl)/v3") else {
-            preconditionFailure("Invalid USwap API URL: \(AppConfig.swapApiUrl)")
+            preconditionFailure("Invalid Swap API URL: \(AppConfig.swapApiUrl)")
         }
 
         return USwapMultiSwapApi(
@@ -140,12 +138,12 @@ public enum SwapProviderResolver: ISwapProviderResolver {
         )
     }
 
-    private static func defaultUSwapEntry(info: USwapProviderInfo) -> Entry {
-        Entry(info: info, makeProvider: { defaultUSwapProvider(info: info) })
+    private static var sharedApi: USwapMultiSwapApi {
+        Core.shared.uSwapApi
     }
 
-    private static func quickExUSwapEntry(info: USwapProviderInfo) -> Entry {
-        Entry(info: info, makeProvider: { quickExUSwapProvider(info: info) })
+    private static func defaultUSwapEntry(info: USwapProviderInfo) -> Entry {
+        Entry(info: info, makeProvider: { defaultUSwapProvider(info: info) })
     }
 
     private static func jupiterUSwapEntry(info: USwapProviderInfo) -> Entry {
@@ -160,10 +158,6 @@ public enum SwapProviderResolver: ISwapProviderResolver {
         Entry(info: info, makeProvider: { stellarUSwapProvider(info: info) })
     }
 
-    private static func historyUSwapEntry(info: USwapProviderInfo) -> Entry {
-        Entry(info: info, makeProvider: { historyUSwapProvider(info: info) })
-    }
-
     private static func oneInchUSwapEntry(info: USwapProviderInfo) -> Entry {
         Entry(info: info, makeProvider: { oneInchUSwapProvider(info: info) })
     }
@@ -172,12 +166,12 @@ public enum SwapProviderResolver: ISwapProviderResolver {
         Entry(info: info, makeProvider: { uniswapUSwapProvider(info: info) })
     }
 
-    private static func lifiUSwapEntry(info: USwapProviderInfo) -> Entry {
-        Entry(info: info, makeProvider: { lifiUSwapProvider(info: info) })
+    private static func pancakeSwapUSwapEntry(info: USwapProviderInfo) -> Entry {
+        Entry(info: info, makeProvider: { pancakeSwapUSwapProvider(info: info) })
     }
 
-    private static func exolixUSwapEntry(info: USwapProviderInfo) -> Entry {
-        Entry(info: info, makeProvider: { exolixUSwapProvider(info: info) })
+    private static func lifiUSwapEntry(info: USwapProviderInfo) -> Entry {
+        Entry(info: info, makeProvider: { lifiUSwapProvider(info: info) })
     }
 
     private static func axelarUSwapEntry(info: USwapProviderInfo) -> Entry {
@@ -188,42 +182,17 @@ public enum SwapProviderResolver: ISwapProviderResolver {
         Entry(info: info, makeProvider: { thorChainUSwapProvider(info: info) })
     }
 
-    // Keyed by USwapProviderInfo.thorChain ("THORCHAIN" == ThorChainMultiSwapProvider.id), so the
-    // /v3/providers list, suspensions, provider name and every history record with that id resolve
-    // to the native provider. It tracks backend-recorded rows by their order id and native rows
-    // through the stateless track/thorchain reader.
-    private static func nativeThorChainEntry(info: USwapProviderInfo) -> Entry {
-        Entry(info: info, makeProvider: {
-            ThorChainMultiSwapProvider(tracker: uSwapTracker(api: uSwapApi(networkManager: NetworkManager(logger: nil))))
-        })
+    private static func houdiniPrivateUSwapEntry(info: USwapProviderInfo) -> Entry {
+        Entry(info: info, makeProvider: { houdiniPrivateUSwapProvider(info: info) })
     }
 
     private static func defaultUSwapProvider(info: USwapProviderInfo) -> IMultiSwapProvider {
-        let api = uSwapApi(networkManager: NetworkManager(logger: nil))
-        let subProvider = defaultUSwapSubProvider(info: info, api: api)
-
-        return uSwapProvider(subProvider: subProvider)
-    }
-
-    private static func quickExUSwapProvider(info: USwapProviderInfo) -> IMultiSwapProvider {
-        let api = uSwapApi(networkManager: NetworkManager(logger: nil))
-        let subProvider = QuickExUSwapSubProvider(
-            info: info,
-            api: api,
-            assetRepository: USwapAssetRepository(
-                providerId: info.id,
-                api: api,
-                storage: Core.shared.swapAssetStorage
-            ),
-            commitRequestBuilder: USwapCommitRequestBuilder(providerId: info.id),
-            tracker: uSwapTracker(api: api)
-        )
-
+        let subProvider = defaultUSwapSubProvider(info: info, api: sharedApi)
         return uSwapProvider(subProvider: subProvider)
     }
 
     private static func jupiterUSwapProvider(info: USwapProviderInfo) -> IMultiSwapProvider {
-        let api = uSwapApi(networkManager: NetworkManager(logger: nil))
+        let api = sharedApi
         let subProvider = JupiterUSwapSubProvider(
             info: info,
             api: api,
@@ -236,7 +205,7 @@ public enum SwapProviderResolver: ISwapProviderResolver {
     }
 
     private static func barterUSwapProvider(info: USwapProviderInfo) -> IMultiSwapProvider {
-        let api = uSwapApi(networkManager: NetworkManager(logger: nil))
+        let api = sharedApi
         let subProvider = BarterUSwapSubProvider(
             info: info,
             api: api,
@@ -249,7 +218,7 @@ public enum SwapProviderResolver: ISwapProviderResolver {
     }
 
     private static func stellarUSwapProvider(info: USwapProviderInfo) -> IMultiSwapProvider {
-        let api = uSwapApi(networkManager: NetworkManager(logger: nil))
+        let api = sharedApi
         let subProvider = StellarUSwapSubProvider(
             info: info,
             api: api,
@@ -261,23 +230,8 @@ public enum SwapProviderResolver: ISwapProviderResolver {
         return uSwapProvider(subProvider: subProvider)
     }
 
-    // Resolves a retired provider for history and tracking only: with no asset repository it
-    // supports no pair, so it can never be quoted.
-    private static func historyUSwapProvider(info: USwapProviderInfo) -> IMultiSwapProvider {
-        let api = uSwapApi(networkManager: NetworkManager(logger: nil))
-        let subProvider = DefaultUSwapSubProvider(
-            info: info,
-            api: api,
-            assetRepository: nil,
-            commitRequestBuilder: USwapCommitRequestBuilder(providerId: info.id),
-            tracker: uSwapTracker(api: api)
-        )
-
-        return uSwapProvider(subProvider: subProvider)
-    }
-
     private static func oneInchUSwapProvider(info: USwapProviderInfo) -> IMultiSwapProvider {
-        let api = uSwapApi(networkManager: NetworkManager(logger: nil))
+        let api = sharedApi
         let subProvider = OneInchUSwapSubProvider(
             info: info,
             api: api,
@@ -290,7 +244,7 @@ public enum SwapProviderResolver: ISwapProviderResolver {
     }
 
     private static func uniswapUSwapProvider(info: USwapProviderInfo) -> IMultiSwapProvider {
-        let api = uSwapApi(networkManager: NetworkManager(logger: nil))
+        let api = sharedApi
         let subProvider = UniswapUSwapSubProvider(
             info: info,
             api: api,
@@ -302,8 +256,21 @@ public enum SwapProviderResolver: ISwapProviderResolver {
         return uSwapProvider(subProvider: subProvider)
     }
 
+    private static func pancakeSwapUSwapProvider(info: USwapProviderInfo) -> IMultiSwapProvider {
+        let api = sharedApi
+        let subProvider = PancakeSwapUSwapSubProvider(
+            info: info,
+            api: api,
+            assetRepository: nil,
+            commitRequestBuilder: USwapCommitRequestBuilder(providerId: info.id),
+            tracker: uSwapTracker(api: api)
+        )
+
+        return uSwapProvider(subProvider: subProvider)
+    }
+
     private static func lifiUSwapProvider(info: USwapProviderInfo) -> IMultiSwapProvider {
-        let api = uSwapApi(networkManager: NetworkManager(logger: nil))
+        let api = sharedApi
         let subProvider = LifiUSwapSubProvider(
             info: info,
             api: api,
@@ -315,30 +282,28 @@ public enum SwapProviderResolver: ISwapProviderResolver {
         return uSwapProvider(subProvider: subProvider)
     }
 
-    private static func exolixUSwapProvider(info: USwapProviderInfo) -> IMultiSwapProvider {
-        let api = uSwapApi(networkManager: NetworkManager(logger: nil))
-        let subProvider = ExolixUSwapSubProvider(
+    private static func houdiniPrivateUSwapProvider(info: USwapProviderInfo) -> IMultiSwapProvider {
+        let api = sharedApi
+        let subProvider = HoudiniPrivateUSwapSubProvider(
             info: info,
             api: api,
             assetRepository: USwapAssetRepository(
                 providerId: info.id,
                 api: api,
-                storage: Core.shared.swapAssetStorage,
-                includeAsset: { identifier in
-                    ExolixUSwapSubProvider.includesInAssetMap(identifier: identifier)
-                }
+                storage: Core.shared.swapAssetStorage
             ),
-            commitRequestBuilder: USwapCommitRequestBuilder(providerId: info.id),
-            tracker: uSwapTracker(api: api),
-            accountManager: Core.shared.accountManager,
-            adapterManager: Core.shared.adapterManager
+            commitRequestBuilder: USwapCommitRequestBuilder(
+                providerId: info.id,
+                shouldIncludeSourceAddress: { _ in false }
+            ),
+            tracker: uSwapTracker(api: api)
         )
 
         return uSwapProvider(subProvider: subProvider)
     }
 
     private static func axelarUSwapProvider(info: USwapProviderInfo) -> IMultiSwapProvider {
-        let api = uSwapApi(networkManager: NetworkManager(logger: nil))
+        let api = sharedApi
         let subProvider = DefaultUSwapSubProvider(
             info: info,
             api: api,
@@ -363,10 +328,9 @@ public enum SwapProviderResolver: ISwapProviderResolver {
         return uSwapProvider(subProvider: subProvider)
     }
 
-    // Shared by every vault-deposit (thorchain_deposit) provider: the token list served for the
-    // provider id, not the code, tells them apart.
+    // Shared by vault-deposit (`thorchain_deposit`) providers (`THORCHAIN`, `MAYACHAIN`).
     private static func thorChainUSwapProvider(info: USwapProviderInfo) -> IMultiSwapProvider {
-        let api = uSwapApi(networkManager: NetworkManager(logger: nil))
+        let api = sharedApi
         let subProvider = DefaultUSwapSubProvider(
             info: info,
             api: api,
@@ -377,20 +341,35 @@ public enum SwapProviderResolver: ISwapProviderResolver {
             ),
             commitRequestBuilder: USwapCommitRequestBuilder(providerId: info.id),
             tracker: uSwapTracker(api: api),
-            supportsSourceToken: supportsThorChainDeposit
+            supportsSourceToken: { supportsThorChainDeposit(token: $0, providerId: info.id) }
         )
 
         return uSwapProvider(subProvider: subProvider)
     }
 
-    // A vault deposit needs the swap memo to reach the vault. The app can carry it on chains
-    // whose memo is public on-chain (UTXO OP_RETURN, THORChain/Maya memo), inside a server-built
-    // EVM transaction (calldata / router call), or through a vault's shielded memo address on
-    // Zcash. Solana, Tron and XRP deposits built here carry no text memo, so they are not offered
-    // as a sell side even though the server lists them.
-    private static func supportsThorChainDeposit(token: Token) -> Bool {
+    // A vault deposit needs the swap memo to reach the vault. iOS builders can carry it on:
+    // - EVM chains (`evm_contract_call` -> router `depositWithExpiry` calldata)
+    // - UTXO chains (`utxo_op_return`: BTC, BCH, ECASH, LTC, DASH, DOGE)
+    // - Settlement chains (`cosmos_memo`: THORChain RUNE/TCY/RUJI/Secured Assets, MayaChain CACAO)
+    // - Zcash on MAYACHAIN ONLY (via Maya's `delivery.shieldedMemoAddress`); THORChain ZEC sells
+    //   require transparent OP_RETURN which ZcashAdapter cannot build, so ZEC sell is excluded for
+    //   THORCHAIN (buying ZEC remains supported with transparent/TEX destinations).
+    // XRP, Tron, Solana, TON, Stellar, Monero, Zano, and Near cannot carry a `thorchain_deposit`
+    // memo on iOS builders and are excluded as sell chains so users never hit confirmation errors.
+    static func supportsThorChainDeposit(token: Token, providerId: String) -> Bool {
         let blockchainType = token.blockchainType
-        return blockchainType.isEvm || blockchainType == .zcash || blockchainType.memoType == .onChainPublic
+        if blockchainType.isEvm {
+            return true
+        }
+
+        switch blockchainType {
+        case .bitcoin, .bitcoinCash, .ecash, .litecoin, .dash, .dogecoin, .thorChain, .mayaChain:
+            return true
+        case .zcash:
+            return providerId.uppercased() == USwapProviderInfo.maya.id
+        default:
+            return false
+        }
     }
 
     private static func defaultUSwapSubProvider(info: USwapProviderInfo, api: USwapMultiSwapApi) -> DefaultUSwapSubProvider {

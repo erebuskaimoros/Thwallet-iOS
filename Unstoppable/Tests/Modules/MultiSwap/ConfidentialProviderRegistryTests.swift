@@ -4,21 +4,31 @@ import HsToolKit
 import Testing
 @testable import WalletCore
 
-// The server's confidential list is stored whole; only ids with a registered, confidential USwapProviderInfo are offered
+// The server's confidential list is stored whole; only ids with a registered, confidential USwapProviderInfo are offered.
+// Default fallbackIds is empty (no hardcoded NEAR_CONFIDENTIAL) so PrivateSend disables cleanly without 404s
+// until /v3/providers publishes a privacy=="basic" + exactOutput==true + transfer provider.
 struct ConfidentialProviderRegistryTests {
-    @Test func unknownIdsAreHiddenOnRead() throws {
-        let storage = try Self.storage(providerIds: ["NEAR_CONFIDENTIAL", "NEAR_CONFIDENTIAL_ADVANCED"])
-        let registry = Self.registry(storage: storage, isUsableProvider: { $0 == "NEAR_CONFIDENTIAL" })
+    @Test func defaultFallbackIsEmpty() throws {
+        let storage = try Self.storage(providerIds: [])
+        let api = USwapMultiSwapApi(baseURL: URL(string: "http://127.0.0.1:1/v3")!, apiKey: nil, networkManager: NetworkManager())
+        let registry = ConfidentialProviderRegistry(api: api, storage: storage, isUsableProvider: { _ in true })
 
-        #expect(registry.providerIds == ["NEAR_CONFIDENTIAL"])
-        #expect(try storage.providerIds().sorted() == ["NEAR_CONFIDENTIAL", "NEAR_CONFIDENTIAL_ADVANCED"])
+        #expect(registry.providerIds.isEmpty)
+    }
+
+    @Test func unknownIdsAreHiddenOnRead() throws {
+        let storage = try Self.storage(providerIds: ["HOUDINI_PRIVATE", "UNKNOWN_PRIVATE"])
+        let registry = Self.registry(storage: storage, isUsableProvider: { $0 == "HOUDINI_PRIVATE" })
+
+        #expect(registry.providerIds == ["HOUDINI_PRIVATE"])
+        #expect(try storage.providerIds().sorted() == ["HOUDINI_PRIVATE", "UNKNOWN_PRIVATE"])
     }
 
     @Test func knownIdsPassThrough() throws {
-        let storage = try Self.storage(providerIds: ["NEAR_CONFIDENTIAL", "NEAR_CONFIDENTIAL_ADVANCED"])
+        let storage = try Self.storage(providerIds: ["HOUDINI_PRIVATE", "CUSTOM_PRIVATE"])
         let registry = Self.registry(storage: storage, isUsableProvider: { _ in true })
 
-        #expect(registry.providerIds == ["NEAR_CONFIDENTIAL", "NEAR_CONFIDENTIAL_ADVANCED"])
+        #expect(registry.providerIds == ["HOUDINI_PRIVATE", "CUSTOM_PRIVATE"])
     }
 
     @Test func fallbackIsFilteredToo() throws {
@@ -28,11 +38,30 @@ struct ConfidentialProviderRegistryTests {
         #expect(registry.providerIds == ["B"])
     }
 
+    @Test func eligibleProviderIdsRequiresBasicPrivacyExactOutputTransferQuotesAndUnsuspended() {
+        let descriptors: [USwapMultiSwapApi.ProviderDescriptor] = [
+            // HOUDINI_PRIVATE has exactOutput == false -> NOT eligible for PrivateSend
+            .init(id: "HOUDINI_PRIVATE", executionType: "transfer", privacy: "basic", confidential: true, suspended: false, amlPolicy: nil, supportedChainIds: [], quotes: true, exactOutput: false),
+            // Public exact-output provider (NEAR) -> NOT eligible
+            .init(id: "NEAR", executionType: "transfer", privacy: "none", confidential: false, suspended: false, amlPolicy: nil, supportedChainIds: [], quotes: true, exactOutput: true),
+            // Suspended confidential exact-output provider -> NOT eligible
+            .init(id: "SUSPENDED_PRIV", executionType: "transfer", privacy: "basic", confidential: true, suspended: true, amlPolicy: nil, supportedChainIds: [], quotes: true, exactOutput: true),
+            // quotes == false -> NOT eligible
+            .init(id: "NO_QUOTES_PRIV", executionType: "transfer", privacy: "basic", confidential: true, suspended: false, amlPolicy: nil, supportedChainIds: [], quotes: false, exactOutput: true),
+            // Non-transfer executionType -> NOT eligible
+            .init(id: "SIGNED_PRIV", executionType: "signed_transaction", privacy: "basic", confidential: true, suspended: false, amlPolicy: nil, supportedChainIds: [], quotes: true, exactOutput: true),
+            // Fully eligible exact-output confidential transfer provider
+            .init(id: "FUTURE_PRIV", executionType: "transfer", privacy: "basic", confidential: true, suspended: false, amlPolicy: nil, supportedChainIds: [], quotes: true, exactOutput: true),
+        ]
+
+        #expect(ConfidentialProviderRegistry.eligibleProviderIds(from: descriptors) == ["FUTURE_PRIV"])
+    }
+
     // An empty storage leaves the registry unsynced, so `init` fires a sync; the API points at a closed
     // local port so it fails fast and keeps the seed instead of reaching the live server.
     static func registry(
         storage: ConfidentialProviderStorage,
-        fallbackIds: [String] = ["NEAR_CONFIDENTIAL"],
+        fallbackIds: [String] = [],
         isUsableProvider: ((String) -> Bool)? = nil
     ) -> ConfidentialProviderRegistry {
         let api = USwapMultiSwapApi(baseURL: URL(string: "http://127.0.0.1:1/v3")!, apiKey: nil, networkManager: NetworkManager())
@@ -71,7 +100,8 @@ struct ConfidentialProviderRegistryTests {
 // Lives in the serialized SwapProviderFactoryTests suite (whose init resets the factory) because
 // SwapProviderFactory is global mutable state that a parallel suite would race on.
 extension SwapProviderFactoryTests {
-    // NEAR is registered but not confidential locally; NEAR_CONFIDENTIAL_ADVANCED is not registered
+    // NEAR is registered but not confidential locally; UNKNOWN_PRIVATE is not registered;
+    // HOUDINI_PRIVATE is registered with confidential == true.
     @Test func confidentialRegistryDefaultCheckRequiresLocalConfidentialFlag() throws {
         SwapProviderFactory.register([SwapProviderResolver.self])
         defer { SwapProviderFactory.reset() }
@@ -79,9 +109,9 @@ extension SwapProviderFactoryTests {
         let storage = try ConfidentialProviderRegistryTests.storage(providerIds: [])
         let registry = ConfidentialProviderRegistryTests.registry(
             storage: storage,
-            fallbackIds: ["NEAR_CONFIDENTIAL", "NEAR", "NEAR_CONFIDENTIAL_ADVANCED"]
+            fallbackIds: ["HOUDINI_PRIVATE", "NEAR", "UNKNOWN_PRIVATE"]
         )
 
-        #expect(registry.providerIds == ["NEAR_CONFIDENTIAL"])
+        #expect(registry.providerIds == ["HOUDINI_PRIVATE"])
     }
 }

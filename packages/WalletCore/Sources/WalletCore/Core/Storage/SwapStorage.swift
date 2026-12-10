@@ -111,7 +111,9 @@ class SwapStorage {
             chainId: leg.chainId,
             txHash: leg.txHash,
             fromAsset: leg.fromAsset,
-            toAsset: leg.toAsset
+            toAsset: leg.toAsset,
+            isRefund: leg.isRefund,
+            pauseReason: leg.pauseReason
         )
     }
 
@@ -122,7 +124,9 @@ class SwapStorage {
             chainId: leg.chainId,
             txHash: leg.txHash,
             fromAsset: leg.fromAsset,
-            toAsset: leg.toAsset
+            toAsset: leg.toAsset,
+            isRefund: leg.isRefund,
+            pauseReason: leg.pauseReason
         )
     }
 }
@@ -244,5 +248,11 @@ extension SwapStorage {
         }
 
         return try swaps(records: [record]).first
+    }
+
+    func rawData(uid: String) throws -> String? {
+        try dbPool.read { db in
+            try Row.fetchOne(db, SwapRecord.filter(SwapRecord.Columns.uid == uid)).map { SwapRawData.text(row: $0) }
+        }
     }
 }

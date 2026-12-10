@@ -25,7 +25,7 @@ public final class ConfidentialProviderRegistry {
     public init(
         api: USwapMultiSwapApi,
         storage: ConfidentialProviderStorage,
-        fallbackIds: [String] = ["NEAR_CONFIDENTIAL"],
+        fallbackIds: [String] = [],
         isUsableProvider: @escaping (String) -> Bool = { SwapProviderFactory.providerInfo(id: $0)?.confidential == true }
     ) {
         self.api = api
@@ -66,6 +66,20 @@ public final class ConfidentialProviderRegistry {
         syncSubject.eraseToAnyPublisher()
     }
 
+    // PrivateSend requires exact-output (`buyAmount`) plain transfers (`executionType == "transfer"`),
+    // `privacy == "basic"`, `quotes == true`, and `!suspended`. On TC Aggregator v3 `HOUDINI_PRIVATE`
+    // has `exactOutput == false`, so this cleanly yields `[]` (hiding the PrivateSend toggle without
+    // 404s) until a compatible exact-output confidential provider is published.
+    static func eligibleProviderIds(from descriptors: [USwapMultiSwapApi.ProviderDescriptor]) -> [String] {
+        descriptors.filter {
+            $0.privacy == "basic"
+                && $0.exactOutput
+                && $0.quotes
+                && !$0.suspended
+                && $0.executionType == Self.supportedExecutionType
+        }.map(\.id)
+    }
+
     public func sync() {
         let api = api
         let storage = storage
@@ -88,12 +102,9 @@ public final class ConfidentialProviderRegistry {
                     let descriptors = try await api.providers()
                     try Task.checkCancellation()
 
-                    let confidential = descriptors.filter {
-                        $0.confidential && !$0.suspended && $0.executionType == Self.supportedExecutionType
-                    }
-                    let providerIds = confidential.map(\.id)
+                    let providerIds = Self.eligibleProviderIds(from: descriptors)
                     let executionTypes = Dictionary(
-                        confidential.map { ($0.id, $0.executionType) },
+                        providerIds.map { ($0, Self.supportedExecutionType) },
                         uniquingKeysWith: { first, _ in first }
                     )
 

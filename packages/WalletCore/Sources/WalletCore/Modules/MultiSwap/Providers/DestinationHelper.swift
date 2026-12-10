@@ -52,16 +52,28 @@ public enum DestinationHelper {
             return .init(address: uAddress, type: .existing)
         }
 
-        if let temporary {
+        let account = Core.shared.accountManager.activeAccount
+
+        if let temporary = usableTemporary(temporary, activeAccountId: account?.id) {
             return temporary
         }
 
-        guard let account = Core.shared.accountManager.activeAccount else {
+        guard let account else {
             throw SwapError.noActiveAccount
         }
 
         let address = try await ZcashAdapter.firstAddress(accountType: account.type, addressType: .shielded)
-        return .init(address: address, type: .nonExisting)
+        return .init(address: address, type: .nonExisting, accountId: account.id)
+    }
+
+    /// `temporary` when it was generated for the active account: a destination cached for another account (an
+    /// account switch inside a quote's window) is never named.
+    static func usableTemporary(_ temporary: Destination?, activeAccountId: String?) -> Destination? {
+        guard let temporary, let activeAccountId, temporary.accountId == activeAccountId else {
+            return nil
+        }
+
+        return temporary
     }
 
     public static func resolveDestination(token: Token, temporary: Destination? = nil) async throws -> Destination {
@@ -86,7 +98,8 @@ public enum DestinationHelper {
             return .init(address: address.eip55, type: .existing)
         }
 
-        if let temporary {
+        // an EVM address is derived from the account even when a temporary one is given
+        if !blockchainType.isEvm, let temporary = usableTemporary(temporary, activeAccountId: account.id) {
             return temporary
         }
 
@@ -131,7 +144,7 @@ public enum DestinationHelper {
             throw SwapError.noDestinationAddress
         }
 
-        return .init(address: address, type: .nonExisting)
+        return .init(address: address, type: .nonExisting, accountId: account.id)
     }
 
     public static func sourceAddresses(token: Token, amountIn: Decimal, destinationAddress: String?) async -> [String] {
@@ -179,6 +192,14 @@ extension DestinationHelper {
     public struct Destination {
         public let address: String
         let type: ResolvedType
+        /// The account a generated (`nonExisting`) address was derived for; nil for an existing one.
+        let accountId: String?
+
+        init(address: String, type: ResolvedType, accountId: String? = nil) {
+            self.address = address
+            self.type = type
+            self.accountId = accountId
+        }
     }
 
     enum ResolvedType {

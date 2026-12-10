@@ -45,7 +45,21 @@ enum MultiSwapDefaultPairResolver {
     }
 
     private static func destination(for source: Token, input: Input) -> Token? {
-        input.popularTokens(source).first ?? (source.blockchainType == .bitcoin ? input.monero : input.bitcoin)
+        if let token = input.popularTokens(source).first {
+            return token
+        }
+
+        let fallbackInChain = input.bitcoin?.blockchainType ?? .bitcoin
+        let (chosen, other) = source.blockchainType == fallbackInChain
+            ? (input.monero, input.bitcoin)
+            : (input.bitcoin, input.monero)
+
+        // never pair a token with itself, which can happen when both fallbacks share a chain
+        if chosen != source {
+            return chosen
+        }
+
+        return other != source ? other : nil
     }
 }
 

@@ -267,10 +267,11 @@ extension PrivateSendHandler: ISendHandler {
         // the report. The track call carries the hash as a fallback.
         if let txHash {
             let providerSwapId = order.providerSwapId
+            let sessionId = order.sessionId
 
             Task { [service] in
                 do {
-                    try await service.reportSigned(uuid: providerSwapId, inboundTxHash: txHash)
+                    try await service.reportSigned(uuid: providerSwapId, inboundTxHash: txHash, sessionId: sessionId)
                 } catch {
                     Core.instance?.logError(message: "private send signed report failed: \(error)", save: false)
                 }
@@ -355,6 +356,8 @@ private extension PrivateSendHandler {
     // names one, a generic line otherwise (server-supplied text is never shown verbatim).
     static func commitFailureMessage(_ error: Error) -> String {
         switch error as? PrivateSendUnavailableReason {
+        case .addressBlacklisted:
+            "swap.error.address_blacklisted".localized
         case .rateChanged:
             "swap.confirmation.commit.rate_changed".localized
         case .previewExpired:

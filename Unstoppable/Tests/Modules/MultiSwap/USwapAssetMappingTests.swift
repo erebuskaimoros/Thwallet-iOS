@@ -3,55 +3,6 @@ import Testing
 @testable import WalletCore
 
 struct USwapAssetMappingTests {
-    @Test func exolixNativeZcashAssetIsIndependentOfTokenOrder() {
-        let transparent = token(identifier: "ZEC.ZEC")
-        let shielded = token(identifier: "ZEC.ZECSHIELDED")
-
-        for tokens in [[transparent, shielded], [shielded, transparent]] {
-            let assetMap = USwapAssetRepository.assetMap(
-                tokens: tokens,
-                includeAsset: ExolixUSwapSubProvider.includesInAssetMap(identifier:)
-            )
-
-            #expect(assetMap[zcashTokenQueryId] == "ZEC.ZEC")
-        }
-    }
-
-    @Test func exolixShieldedOnlyResponseDoesNotEnableNativeZcash() {
-        let assetMap = USwapAssetRepository.assetMap(
-            tokens: [token(identifier: "ZEC.ZECSHIELDED")],
-            includeAsset: ExolixUSwapSubProvider.includesInAssetMap(identifier:)
-        )
-
-        #expect(assetMap[zcashTokenQueryId] == nil)
-    }
-
-    @Test func exolixTransparentOnlyResponseEnablesNativeZcash() {
-        let assetMap = USwapAssetRepository.assetMap(
-            tokens: [token(identifier: "ZEC.ZEC")],
-            includeAsset: ExolixUSwapSubProvider.includesInAssetMap(identifier:)
-        )
-
-        #expect(assetMap[zcashTokenQueryId] == "ZEC.ZEC")
-    }
-
-    @Test func exolixAssetFilterKeepsUnrelatedAssets() {
-        let assetMap = USwapAssetRepository.assetMap(
-            tokens: [
-                .init(
-                    chain: "Bitcoin",
-                    chainId: "bitcoin",
-                    address: nil,
-                    identifier: "BTC.BTC"
-                ),
-            ],
-            includeAsset: ExolixUSwapSubProvider.includesInAssetMap(identifier:)
-        )
-
-        let bitcoinTokenQueryId = BlockchainType.bitcoin.nativeTokenQueries[0].id.lowercased()
-        #expect(assetMap[bitcoinTokenQueryId] == "BTC.BTC")
-    }
-
     // The server calls the XRP Ledger "ripple"; without the row the chain is dropped silently and
     // the swap never even asks for a quote.
     @Test func rippleChainMapsToNativeXrp() {
@@ -104,16 +55,90 @@ struct USwapAssetMappingTests {
         #expect(CanonicalAssetId.of(token: usdt) == "NEAR.USDT.TETHER-TOKEN.NEAR")
     }
 
-    private var zcashTokenQueryId: String {
-        BlockchainType.zcash.nativeTokenQueries[0].id.lowercased()
+    @Test func arcCanonicalNativeId() {
+        let blockchain = Blockchain(type: .arc, name: "Arc", explorerUrl: nil)
+        let usdc = Token(coin: Coin(uid: "usd-coin", name: "USDC", code: "USDC"), blockchain: blockchain, type: .native, decimals: 6)
+
+        #expect(CanonicalAssetId.of(token: usdc) == "ARC.USDC")
     }
 
-    private func token(identifier: String) -> USwapMultiSwapApi.Token {
-        .init(
-            chain: "Zcash",
-            chainId: "zcash",
-            address: nil,
-            identifier: identifier
+    // TC Aggregator v3 `execution.chain` returns short chain codes ("ETH", "BSC", "BTC", "SOL", "MAYA", "THOR", ...)
+    // while `/v3/tokens` and `/v3/track` use chainIds ("1", "56", "bitcoin", "solana", ...). Both must resolve cleanly.
+    @Test func blockchainTypeResolvesChainCodesAndChainIds() {
+        let expected: [(String, BlockchainType)] = [
+            ("ETH", .ethereum),
+            ("eth", .ethereum),
+            ("1", .ethereum),
+            ("BSC", .binanceSmartChain),
+            ("56", .binanceSmartChain),
+            ("BTC", .bitcoin),
+            ("bitcoin", .bitcoin),
+            ("BCH", .bitcoinCash),
+            ("LTC", .litecoin),
+            ("DOGE", .dogecoin),
+            ("DASH", .dash),
+            ("ZEC", .zcash),
+            ("SOL", .solana),
+            ("solana", .solana),
+            ("ARB", .arbitrumOne),
+            ("AVAX", .avalanche),
+            ("BASE", .base),
+            ("POL", .polygon),
+            ("MATIC", .polygon),
+            ("OP", .optimism),
+            ("GNO", .gnosis),
+            ("THOR", .thorChain),
+            ("thorchain-1", .thorChain),
+            ("MAYA", .mayaChain),
+            ("mayachain-mainnet-v1", .mayaChain),
+            ("XLM", .stellar),
+            ("XRP", .xrp),
+            ("ripple", .xrp),
+            ("TRON", .tron),
+            ("TON", .ton),
+            ("NEAR", .near),
+            ("XMR", .monero),
+            ("ZANO", .zano),
+        ]
+
+        for (raw, expectedType) in expected {
+            #expect(USwapAssetRepository.blockchainType(forChain: raw) == expectedType)
+        }
+
+        #expect(USwapAssetRepository.blockchainType(forChain: "UNKNOWN_CHAIN") == nil)
+    }
+
+    // Android USwapProvider parity: EVM contracts arrive checksummed from /v3/tokens while coin DB uses lowercase.
+    @Test func checksummedEvmContractAddressMapsToLowercaseKey() {
+        let checksummed = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
+        let assetMap = USwapAssetRepository.assetMap(
+            tokens: [.init(chain: "Ethereum", chainId: "1", address: checksummed, identifier: "ETH.USDC-0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48")],
+            includeAsset: { _ in true }
         )
+
+        let lowercaseQuery = TokenQuery(blockchainType: .ethereum, tokenType: .eip20(address: checksummed.lowercased()))
+        let checksummedQuery = TokenQuery(blockchainType: .ethereum, tokenType: .eip20(address: checksummed))
+
+        #expect(assetMap[USwapAssetRepository.catalogKey(tokenQuery: lowercaseQuery)] == "ETH.USDC-0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48")
+        #expect(assetMap[USwapAssetRepository.catalogKey(tokenQuery: checksummedQuery)] == "ETH.USDC-0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48")
+        #expect(assetMap.keys.allSatisfy { $0 == $0.lowercased() })
+    }
+
+    @Test func normalizeStoredAssetMapReKeysLegacyChecksummedEvmKeys() {
+        let checksummed = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
+        let tronBase58 = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
+        let legacyKey = TokenQuery(blockchainType: .ethereum, tokenType: .eip20(address: checksummed)).id
+        let tronKey = TokenQuery(blockchainType: .tron, tokenType: .eip20(address: tronBase58)).id
+
+        let normalized = USwapAssetRepository.normalizeStoredAssetMap([
+            legacyKey: "ETH.USDC-\(checksummed)",
+            tronKey: "TRON.USDT-\(tronBase58)",
+        ])
+
+        let lowercaseEthKey = USwapAssetRepository.catalogKey(tokenQuery: TokenQuery(blockchainType: .ethereum, tokenType: .eip20(address: checksummed.lowercased())))
+        let canonicalTronKey = USwapAssetRepository.catalogKey(tokenQuery: TokenQuery(blockchainType: .tron, tokenType: .eip20(address: tronBase58)))
+
+        #expect(normalized[lowercaseEthKey] == "ETH.USDC-\(checksummed)")
+        #expect(normalized[canonicalTronKey] == "TRON.USDT-\(tronBase58)")
     }
 }

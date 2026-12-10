@@ -21,7 +21,7 @@ extension AddZanoNodeService {
     }
 
     func save() throws {
-        guard let url = URL(string: urlString), url.scheme != nil, url.host != nil else {
+        guard let url = try? ZanoNodeUrlValidator.validate(urlString: urlString) else {
             throw UrlError.invalid
         }
 

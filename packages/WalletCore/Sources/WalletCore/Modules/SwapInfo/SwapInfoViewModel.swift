@@ -14,6 +14,8 @@ class SwapInfoViewModel: ObservableObject {
 
     @Published private(set) var swap: Swap
     @Published private(set) var requestRefundLoading = false
+    @Published private(set) var rawData: String?
+    private let legsBuilder = SwapLegsBuilder()
     private var rates = [RateKey: CurrencyValue]()
 
     @Published var sections = [SendDataSection]()
@@ -21,9 +23,16 @@ class SwapInfoViewModel: ObservableObject {
 
     init(swap: Swap) {
         self.swap = swap
+        rawData = manager.rawData(uid: swap.uid)
 
         subscribe(&cancellables, manager.swapUpdatePublisher) { [weak self] in self?.handleUpdated(swap: $0) }
         subscribe(disposeBag, rateService.rateUpdatedObservable) { [weak self] in self?.handle(rate: $0) }
+
+        // The venue list arrives asynchronously on startup: re-sync sections when providers finish syncing.
+        Core.shared.swapProviderManager.$providers
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.syncSections() }
+            .store(in: &cancellables)
 
         for token in [swap.tokenIn, swap.tokenOut] {
             let rateKey = RateKey(token: token, date: swap.date)
@@ -45,9 +54,22 @@ class SwapInfoViewModel: ObservableObject {
 
         DispatchQueue.main.async {
             self.swap = swap
+            self.syncRawData()
 
             self.syncSections()
             self.syncLegs()
+        }
+    }
+
+    func refreshRawData() -> String? {
+        syncRawData()
+        return rawData
+    }
+
+    /// A failed re-read keeps the last good value; an unchanged value is not republished.
+    private func syncRawData() {
+        if let fresh = manager.rawData(uid: swap.uid), fresh != rawData {
+            rawData = fresh
         }
     }
 
@@ -201,144 +223,7 @@ class SwapInfoViewModel: ObservableObject {
     }
 
     private func syncLegs() {
-        guard let fromAsset = swap.fromAsset, let toAsset = swap.toAsset, let swapLegs = swap.legs else {
-            if swap.status == .actionRequired {
-                legs = actionRequiredLegs(existingLegs: [])
-            } else {
-                legs = []
-            }
-            return
-        }
-
-        if swap.operation == .splitSwap, let outputs = swap.outputs, !outputs.isEmpty {
-            legs = splitLegs(outputs: outputs, fromAsset: fromAsset, toAsset: toAsset)
-            return
-        }
-
-        if swap.status == .actionRequired {
-            legs = actionRequiredLegs(existingLegs: swapLegs)
-            return
-        }
-
-        legs = swapLegs.map { leg(leg: $0, fromAsset: fromAsset, toAsset: toAsset) }
-    }
-
-    // Every output reports its share of the one deposit tx as its own deposit leg: those collapse into a
-    // single shared step on top, followed by each recipient's own steps, numbered by recipient
-    private func splitLegs(outputs: [Swap.Output], fromAsset: String, toAsset: String) -> [Leg] {
-        let isDeposit: (Swap.Leg) -> Bool = { $0.type == USwapMultiSwapProvider.legTypeNativeSend && $0.fromAsset == fromAsset }
-
-        var depositGroups = [(txHash: String, legs: [Swap.Leg])]()
-        for depositLeg in outputs.flatMap(\.legs).filter(isDeposit) {
-            if let index = depositGroups.firstIndex(where: { $0.txHash == depositLeg.txHash }) {
-                depositGroups[index].legs.append(depositLeg)
-            } else {
-                depositGroups.append((txHash: depositLeg.txHash, legs: [depositLeg]))
-            }
-        }
-
-        let depositLegs = depositGroups.compactMap { group -> Leg? in
-            guard let first = group.legs.first else {
-                return nil
-            }
-
-            return Leg(
-                title: "swap_info.deposit".localized(swap.tokenIn.coin.code),
-                status: group.legs.first(where: { $0.status != .completed })?.status ?? .completed,
-                url: group.txHash.isEmpty ? nil : explorerUrl(chainId: first.chainId, hash: group.txHash)
-            )
-        }
-
-        let outputLegs = outputs.flatMap { output in
-            output.legs.filter { !isDeposit($0) }.map { leg(leg: $0, fromAsset: fromAsset, toAsset: toAsset, recipientNumber: output.index + 1) }
-        }
-
-        return depositLegs + outputLegs
-    }
-
-    private func leg(leg: Swap.Leg, fromAsset: String, toAsset: String, recipientNumber: Int? = nil) -> Leg {
-        var title = "swap_info.unknown".localized
-
-        if leg.type == USwapMultiSwapProvider.legTypeNativeSend {
-            if leg.fromAsset == fromAsset {
-                title = "swap_info.deposit".localized(swap.tokenIn.coin.code)
-            } else if leg.toAsset == toAsset {
-                let code = recipientNumber.map { "\(swap.tokenOut.coin.code) \($0)" } ?? swap.tokenOut.coin.code
-                title = "swap_info.receive".localized(code)
-            }
-        } else if leg.type == USwapMultiSwapProvider.legTypeSwap {
-            title = recipientNumber.map { "\("swap_info.swap".localized) \($0)" } ?? "swap_info.swap".localized
-        }
-
-        return Leg(
-            title: title,
-            status: leg.status,
-            url: leg.txHash.isEmpty ? nil : explorerUrl(chainId: leg.chainId, hash: leg.txHash)
-        )
-    }
-
-    private func actionRequiredLegs(existingLegs: [Swap.Leg]) -> [Leg] {
-        if isSingleChain {
-            return [
-                Leg(
-                    title: "swap_info.swap".localized,
-                    status: .failed,
-                    url: existingLegs.first.map { explorerUrl(chainId: $0.chainId, hash: $0.txHash) } ?? nil
-                ),
-            ]
-        }
-
-        let depositLeg = existingLegs.first { $0.type == USwapMultiSwapProvider.legTypeNativeSend && $0.fromAsset == swap.fromAsset }
-        let swapLeg = existingLegs.first { $0.type == USwapMultiSwapProvider.legTypeSwap }
-
-        return [
-            Leg(
-                title: "swap_info.deposit".localized(swap.tokenIn.coin.code),
-                status: .completed,
-                url: depositLeg.map { explorerUrl(chainId: $0.chainId, hash: $0.txHash) } ?? nil
-            ),
-            Leg(
-                title: "swap_info.swap".localized,
-                status: .failed,
-                url: swapLeg.map { explorerUrl(chainId: $0.chainId, hash: $0.txHash) } ?? nil
-            ),
-        ]
-    }
-
-    private var isSingleChain: Bool {
-        swap.tokenIn.blockchainType == swap.tokenOut.blockchainType
-    }
-
-    private func explorerUrl(chainId: String, hash: String) -> String? {
-        switch chainId {
-        case "thorchain-1": return "https://thorchain.net/tx/" + hash
-        case "near": return "https://nearblocks.io/txns/" + hash
-        default: ()
-        }
-
-        guard let blockchainType = USwapAssetRepository.blockchainTypeMap[chainId] else {
-            return nil
-        }
-
-        if blockchainType.isEvm {
-            return Core.shared.evmSyncSourceManager.syncSource(blockchainType: blockchainType).transactionSource.transactionUrl(hash: hash)
-        }
-
-        switch blockchainType {
-        case .bitcoin: return "https://blockchair.com/bitcoin/transaction/" + hash
-        case .bitcoinCash: return "https://blockchair.com/bitcoin-cash/transaction/" + hash
-        case .dash: return "https://blockchair.com/dash/transaction/" + hash
-        case .dogecoin: return "https://blockchair.com/dogecoin/transaction/" + hash
-        case .ecash: return "https://blockchair.com/ecash/transaction/" + hash
-        case .litecoin: return "https://blockchair.com/litecoin/transaction/" + hash
-        case .monero: return "https://blockchair.com/monero/transaction/" + hash
-        case .zcash: return "https://blockchair.com/zcash/transaction/" + hash
-        case .stellar: return "https://stellar.expert/explorer/public/tx/" + hash
-        case .ton: return "https://tonviewer.com/transaction/" + hash
-        case .zano: return "https://explorer.zano.org/transaction/" + hash
-        case .tron: return "https://tronscan.org/#/transaction/" + hash
-        default: return nil
-        }
+        legs = legsBuilder.legs(swap: swap)
     }
 
     @MainActor func preloadRefundContacts() async {

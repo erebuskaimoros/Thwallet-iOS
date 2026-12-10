@@ -96,10 +96,23 @@ extension BaseFiatService {
 
 extension BaseFiatService {
     private func currencyAmountInfo(amount: Decimal) -> AmountInfo? {
-        guard let price else {
+        guard let price, let fiatValue = Self.fiatValue(amount: amount, price: price) else {
             return nil
         }
-        return .currencyValue(currencyValue: CurrencyValue(currency: currency, value: amount * price))
+        return .currencyValue(currencyValue: CurrencyValue(currency: currency, value: fiatValue))
+    }
+
+    static func fiatValue(amount: Decimal, price: Decimal) -> Decimal? {
+        guard !amount.isNaN, amount.isFinite, !price.isNaN, price.isFinite, price > 0 else {
+            return nil
+        }
+
+        let product = amount * price
+        guard !product.isNaN, product.isFinite else {
+            return nil
+        }
+
+        return product
     }
 
     private func coinAmountInfo(amount: Decimal) -> AmountInfo? {

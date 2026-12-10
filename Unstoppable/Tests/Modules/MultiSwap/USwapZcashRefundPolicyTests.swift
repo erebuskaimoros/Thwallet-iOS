@@ -14,16 +14,15 @@ struct USwapZcashRefundPolicyTests {
     }
 
     @Test(arguments: [
-        "NEAR_CONFIDENTIAL", "QUICKEX", "LETSEXCHANGE", "STEALTHEX", "SWAPUZ", "EXOLIX", "CCE", "BARTER", "SOROSWAP",
-        "AQUARIUS", "STELLAR_DEX", "STELLARBROKER", "PEGASUS", "CIRCLE", "JUPITER", "LIFI", "ONEINCH", "UNISWAP",
-        "THORCHAIN", "AXELAR_ITS", "LIZEX", "BITANIA", "XSWAP",
+        "BARTER", "STELLAR_DEX", "CIRCLE", "JUPITER", "LIFI", "ONEINCH", "UNISWAP", "PANCAKESWAP_API",
+        "THORCHAIN", "AXELAR_ITS", "HOUDINI_PRIVATE",
     ])
     func transparentRefundProviders(id: String) throws {
         let info = try #require(SwapProviderResolver.providerInfo(id: id))
         #expect(!info.acceptsUnifiedZcashRefund)
     }
 
-    @Test(arguments: ["QUICKEX", "STEALTHEX", "EXOLIX", "THORCHAIN", "SWAPUZ", "LIZEX", "XSWAP", "NEAR_CONFIDENTIAL"])
+    @Test(arguments: ["THORCHAIN", "HOUDINI_PRIVATE", "CIRCLE", "BARTER", "PANCAKESWAP_API"])
     func zcashSellNamesNoSourceWithoutUnifiedRefund(id: String) async throws {
         let source = try await USwapCommitRequestBuilder(providerId: id).sourceAddress(token: Self.zec)
         #expect(source == nil)
@@ -36,10 +35,76 @@ struct USwapZcashRefundPolicyTests {
         #expect(source == nil)
     }
 
+    @Test func routeAddressRulesOverrideProviderFallbackPolicy() {
+        let transparentOnly = USwapMultiSwapApi.AddressRules(
+            destination: .init(unified: nil, transparent: true),
+            refund: .init(unified: nil, transparent: true)
+        )
+        let unifiedAllowed = USwapMultiSwapApi.AddressRules(
+            destination: .init(unified: .init(receivers: ["orchard", "transparent"], requiresOneOf: ["orchard"]), transparent: true),
+            refund: .init(unified: .init(receivers: ["orchard"], requiresOneOf: ["orchard"]), transparent: true)
+        )
+
+        #expect(!USwapCommitRequestBuilder.usesUnifiedZcashDestination(providerId: "NEAR", tokenIn: Self.eth, addressRules: transparentOnly))
+        #expect(!USwapCommitRequestBuilder.usesUnifiedZcashRefund(providerId: "NEAR", addressRules: transparentOnly))
+        #expect(USwapCommitRequestBuilder.usesUnifiedZcashDestination(providerId: "THORCHAIN", tokenIn: Self.eth, addressRules: unifiedAllowed))
+        #expect(USwapCommitRequestBuilder.usesUnifiedZcashRefund(providerId: "THORCHAIN", addressRules: unifiedAllowed))
+    }
+
+    @Test func thorChainEnforcesTransparentOrTexZcashDestinationWithoutAddressRules() throws {
+        let rule = try #require(
+            DefaultUSwapSubProvider.effectiveZcashDestinationRule(
+                providerId: "THORCHAIN",
+                tokenIn: Self.eth,
+                addressRules: nil
+            )
+        )
+        #expect(!rule.prefersUnified)
+        #expect(rule.transparent == true)
+        #expect(rule.tex == true)
+
+        try DefaultUSwapSubProvider.validateZcashDestination(
+            "t1Rv4exT7bqhZqi2j7xz8bUHDMxwosrjADU",
+            providerId: "THORCHAIN",
+            tokenIn: Self.eth,
+            tokenOut: Self.zec,
+            addressRules: nil
+        )
+        try DefaultUSwapSubProvider.validateZcashDestination(
+            "tex1s2rt77ggv6q989lr49rkgzmh5snkleiku3ygux",
+            providerId: "THORCHAIN",
+            tokenIn: Self.eth,
+            tokenOut: Self.zec,
+            addressRules: nil
+        )
+
+        for disallowed in ["u1unifiedexample", "zs1saplingexample", ""] {
+            do {
+                try DefaultUSwapSubProvider.validateZcashDestination(
+                    disallowed,
+                    providerId: "THORCHAIN",
+                    tokenIn: Self.eth,
+                    tokenOut: Self.zec,
+                    addressRules: nil
+                )
+                Issue.record("THORCHAIN must reject non-transparent ZEC destination \(disallowed)")
+            } catch BaseThorChainMultiSwapProvider.SwapError.transparentZcashRequired {
+                // expected
+            }
+        }
+    }
+
     private static let zec = Token(
         coin: Coin(uid: "zcash", name: "Zcash", code: "ZEC"),
         blockchain: Blockchain(type: .zcash, name: "Zcash", explorerUrl: nil),
         type: .native,
         decimals: 8
+    )
+
+    private static let eth = Token(
+        coin: Coin(uid: "ethereum", name: "Ethereum", code: "ETH"),
+        blockchain: Blockchain(type: .ethereum, name: "Ethereum", explorerUrl: nil),
+        type: .native,
+        decimals: 18
     )
 }

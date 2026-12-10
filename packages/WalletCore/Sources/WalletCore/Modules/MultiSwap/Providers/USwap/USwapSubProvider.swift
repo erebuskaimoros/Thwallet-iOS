@@ -2,19 +2,46 @@ import Combine
 import Foundation
 import MarketKit
 
+public struct USwapBatchRateKey: Hashable {
+    public let sellAsset: String
+    public let buyAsset: String
+    public let chainId: String?
+
+    public init(sellAsset: String, buyAsset: String, chainId: String?) {
+        self.sellAsset = sellAsset
+        self.buyAsset = buyAsset
+        self.chainId = chainId
+    }
+}
+
+public struct USwapRouteReplay: USwapRateResult.Replay {
+    public let addressRules: USwapMultiSwapApi.AddressRules?
+    public let sessionId: String?
+
+    public init(addressRules: USwapMultiSwapApi.AddressRules? = nil, sessionId: String? = nil) {
+        self.addressRules = addressRules
+        self.sessionId = sessionId
+    }
+}
+
 public protocol USwapSubProvider {
     var info: USwapProviderInfo { get }
     var syncPublisher: AnyPublisher<Void, Never>? { get }
 
     func slippageSupported(tokenIn: Token, tokenOut: Token) -> Bool
     func supports(tokenIn: Token, tokenOut: Token) -> Bool
+    func batchRateKey(tokenIn: Token, tokenOut: Token) -> USwapBatchRateKey?
+    var batchApi: USwapMultiSwapApi? { get }
+    func prepareBatchRate(tokenIn: Token, tokenOut: Token) async
     func rate(input: USwapRateInput) async throws -> USwapRateResult
     // No side effects: the route for the confirmation screen (carries a `previewToken`)
     func preview(input: USwapPreviewInput) async throws -> USwapPreviewResult
     // Creates the order for a previewed route. Throws `USwapMultiSwapApi.CommitError` on failure.
     func commit(previewToken: String) async throws -> USwapMultiSwapApi.CommitResponse
+    func commit(previewToken: String, sessionId: String?) async throws -> USwapMultiSwapApi.CommitResponse
     // Reports the broadcast hash of a committed order (best-effort, after a successful broadcast)
     func reportSigned(uuid: String, inboundTxHash: String) async throws
+    func reportSigned(uuid: String, inboundTxHash: String, sessionId: String?) async throws
     func splitRate(tokenIn: Token, tokenOut: Token, amountIn: Decimal, percents: [Int]) async throws -> USwapMultiSwapApi.SplitRoute
     // No side effects, as `preview(input:)`
     func splitPreview(input: USwapSplitPreviewInput) async throws -> USwapSplitPreviewResult
@@ -25,8 +52,26 @@ public protocol USwapSubProvider {
     func track(swap: Swap) async throws -> Swap
 }
 
-// Split (Private) swap support is opt-in: sub-providers that can't quote a split inherit these.
+// Default hooks so sub-providers and test stubs only implement what they need.
 public extension USwapSubProvider {
+    func batchRateKey(tokenIn _: Token, tokenOut _: Token) -> USwapBatchRateKey? {
+        nil
+    }
+
+    var batchApi: USwapMultiSwapApi? {
+        nil
+    }
+
+    func prepareBatchRate(tokenIn _: Token, tokenOut _: Token) async {}
+
+    func commit(previewToken: String, sessionId _: String?) async throws -> USwapMultiSwapApi.CommitResponse {
+        try await commit(previewToken: previewToken)
+    }
+
+    func reportSigned(uuid: String, inboundTxHash: String, sessionId _: String?) async throws {
+        try await reportSigned(uuid: uuid, inboundTxHash: inboundTxHash)
+    }
+
     func splitRate(tokenIn _: Token, tokenOut _: Token, amountIn _: Decimal, percents _: [Int]) async throws -> USwapMultiSwapApi.SplitRoute {
         throw SplitSwapError.notSupported
     }
@@ -49,12 +94,14 @@ public struct USwapRateInput {
     public let tokenOut: Token
     public let amountIn: Decimal
     public let slippage: Decimal
+    public let sessionId: String?
 
-    public init(tokenIn: Token, tokenOut: Token, amountIn: Decimal, slippage: Decimal) {
+    public init(tokenIn: Token, tokenOut: Token, amountIn: Decimal, slippage: Decimal, sessionId: String? = nil) {
         self.tokenIn = tokenIn
         self.tokenOut = tokenOut
         self.amountIn = amountIn
         self.slippage = slippage
+        self.sessionId = sessionId
     }
 }
 

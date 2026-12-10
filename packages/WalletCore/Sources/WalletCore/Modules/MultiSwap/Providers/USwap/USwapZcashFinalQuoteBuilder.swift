@@ -32,7 +32,7 @@ final class USwapZcashFinalQuoteBuilder: USwapFinalQuoteBuilder {
         // amount goes to the transparent inbound address and the memo rides a zero-value output to
         // the shielded address, where the vault decrypts it. Without that address the memo cannot
         // be delivered and the throw below applies.
-        if case let .thorchainDeposit(_, _, memo, delivery) = input.response.execution,
+        if case let .thorchainDeposit(_, _, memo, delivery, _, _, _, _) = input.response.execution,
            let shieldedMemoAddress = delivery.shieldedMemoAddress, !shieldedMemoAddress.isEmpty
         {
             // The amount output carries no memo and is matched by the vault on its transparent

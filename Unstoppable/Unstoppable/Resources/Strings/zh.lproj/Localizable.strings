@@ -909,6 +909,7 @@
 "swap_info.amount" = "金额";
 "swap_info.refund_address" = "退款地址";
 "swap_info.copy_details" = "复制详情";
+"swap_info.copy_raw_data" = "复制原始数据";
 "swap_info.swap_stopped_by_provider" = "兑换被路由中止";
 "swap_info.swap_stopped_by_provider.description" = "您的存款已收到，但路由无法完成兑换。请在下方申请退款以取回您的资金。";
 

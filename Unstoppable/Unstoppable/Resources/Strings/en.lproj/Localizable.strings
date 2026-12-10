@@ -745,6 +745,7 @@
 "swap.deposit_memo" = "Deposit Memo";
 "swap.error.invalid_swap_memo" = "The swap memo is missing a valid recipient.";
 "swap.error.memo_recipient_mismatch" = "The recipient in the swap memo does not match the selected recipient.";
+"swap.error.address_blacklisted" = "This address is restricted and cannot be used for this swap.";
 "swap.token_not_enabled" = "Token Not Enabled";
 "swap.enable_coin" = "Enable %@";
 "swap.shield_coin" = "Shield %@ to Swap";
@@ -909,9 +910,11 @@
 "swap_info.amount" = "Amount";
 "swap_info.refund_address" = "Refund Address";
 "swap_info.copy_details" = "Copy Details";
+"swap_info.copy_raw_data" = "Copy Raw Data";
 "swap_info.swap_stopped_by_provider" = "Swap Stopped by Route";
 "swap_info.swap_stopped_by_provider.description" = "Your deposit was received, but the route could not complete the swap. Request a refund below to get your funds back.";
 
+"swap_info.status.committing" = "Preparing";
 "swap_info.status.not_started" = "Not Started";
 "swap_info.status.pending" = "Pending";
 "swap_info.status.swapping" = "Swapping";

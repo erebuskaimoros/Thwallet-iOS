@@ -6,50 +6,42 @@ import MarketKit
 import ObjectMapper
 
 class MultiSwapProviderManager {
-    private static let vaultExecutionType = "thorchain_deposit"
-
     private let expiration: TimeInterval = 60 * 60
 
     private let storage: SwapProviderStorage
-    private let networkManager: NetworkManager
-
-    private let baseUrl = "\(AppConfig.swapApiUrl)/v3"
-    private var headers: HTTPHeaders?
+    private let api: USwapMultiSwapApi
 
     @PostPublished private(set) var providers: [String] = []
     /// Scoped asset/chain/pair suspensions, indexed by provider id. Applied by `MultiSwapViewModel`
     /// when it decides which providers can serve the current pair.
     @PostPublished private(set) var suspensions = SwapSuspensionIndex()
-    /// `executionType` per provider id, as published by `/v3/providers`. Route capabilities that
-    /// depend on how a provider settles (e.g. shielded ZEC delivery) are read from here, never
-    /// from a provider id. Written on the main actor but read from swap builders off it, so every
-    /// access goes through `executionTypesLock`.
+    /// `executionType` per provider id, as published by `/v3/providers`. Written on the main actor
+    /// but read from swap builders off it, so every access goes through `executionTypesLock`.
     private var _executionTypes = [String: String]()
     private let executionTypesLock = NSLock()
     /// `amlPolicy` per provider id, as published by `/v3/providers`. Read by the swap views through
     /// `USwapMultiSwapProvider.type`; guarded like `_executionTypes` because reads are not confined to main.
     private var _amlPolicies = [String: SwapProviderType]()
     private let amlPoliciesLock = NSLock()
-    /// Ids of the providers flagged `split` by the backend: the only ones quoted on the Private
+    /// `exactOutput` per provider id, as published by `/v3/providers`.
+    private var _exactOutputProviders = Set<String>()
+    private let exactOutputLock = NSLock()
+    /// Ids of the providers flagged `splitSwaps` by the backend: the only ones quoted on the Private
     /// (split) swap tab. Assigned before `providers`, which is the signal subscribers react to.
     @PostPublished private(set) var splitProviders: [String] = []
 
-    init(storage: SwapProviderStorage, networkManager: NetworkManager, apiKey: String?) {
+    init(storage: SwapProviderStorage, api: USwapMultiSwapApi) {
         self.storage = storage
-        self.networkManager = networkManager
-        // networkManager = NetworkManager(logger: Logger(minLogLevel: .debug))
+        self.api = api
 
-        if let apiKey {
-            headers = HTTPHeaders([HTTPHeader(name: "x-api-key", value: apiKey)])
-        }
-
-        // The last synced list, so a cold launch quotes straight away and keeps honouring the cached
-        // suspensions; `sync()` decides from the stored timestamp whether the hour is up. The table is
-        // created empty by migration, so an install upgrading from the UserDefaults cache fetches on its
-        // first launch rather than running without suspensions, and the same holds for any future column:
-        // a migration that adds one must empty the table so the stale rows are not trusted for an hour.
         apply(records: (try? storage.providers()) ?? [])
         sync()
+    }
+
+    convenience init(storage: SwapProviderStorage, networkManager: NetworkManager, apiKey: String?) {
+        let baseURL = URL(string: "\(AppConfig.swapApiUrl)/v3")!
+        let api = USwapMultiSwapApi(baseURL: baseURL, apiKey: apiKey, networkManager: networkManager)
+        self.init(storage: storage, api: api)
     }
 
     /// The provider's AML policy as published by the backend; nil when the server has not rated it
@@ -58,22 +50,53 @@ class MultiSwapProviderManager {
         amlPoliciesLock.withLock { _amlPolicies[providerId] }
     }
 
-    /// Whether a swap selling `tokenIn` through this provider can pay its ZEC output to a shielded /
-    /// unified receiver: the provider must settle through a vault, and the sell chain must carry the
-    /// route memo that names a unified address, which an OP_RETURN output cannot — the UTXO chains fall
-    /// back to the transparent address. Safe to call off-main.
-    func deliversShieldedZcash(providerId: String, tokenIn: Token) -> Bool {
-        isVaultSettled(providerId: providerId) && !tokenIn.blockchainType.memoRidesOpReturn
+    /// Whether `/v3/providers` advertises `exactOutput: true` for this provider. Safe to call off-main.
+    func supportsExactOutput(providerId: String) -> Bool {
+        exactOutputLock.withLock { _exactOutputProviders.contains(providerId) }
     }
 
-    /// Whether a provider settles through a vault (thorchain_deposit) and so pays a ZEC output from its
-    /// own ZEC client, which addresses unified receivers; transfer venues reject shielded recipients at
-    /// order creation. Inferred from the executionType /v3/providers publishes, so the server decides per
-    /// provider. Known false for THORChain, which accepts only transparent ZEC and lists no ZEC today; a
-    /// per-provider flag is requested from the backend. Never the whole answer: the sell chain's memo
-    /// must fit a unified address too, see `deliversShieldedZcash(providerId:tokenIn:)`.
-    private func isVaultSettled(providerId: String) -> Bool {
-        executionTypesLock.withLock { _executionTypes[providerId] } == Self.vaultExecutionType
+    /// Whether a swap selling `tokenIn` through this provider can pay its ZEC output to a shielded /
+    /// unified receiver. Prefers route-level `addressRules.destination` from `/v3/rate` or `/v3/preview`
+    /// when available; otherwise uses the TC Aggregator v3 provider policy (THORCHAIN / HOUDINI_PRIVATE
+    /// are transparent-only; MAYACHAIN supports unified unless the sell chain's memo rides OP_RETURN
+    /// such as BTC/BCH/LTC/DASH/DOGE; NEAR supports unified Orchard|transparent). Safe to call off-main.
+    func deliversShieldedZcash(
+        providerId: String,
+        tokenIn: Token,
+        addressRules: USwapMultiSwapApi.AddressRules? = nil
+    ) -> Bool {
+        Self.deliversShieldedZcash(providerId: providerId, tokenIn: tokenIn, addressRules: addressRules)
+    }
+
+    static func deliversShieldedZcash(
+        providerId: String,
+        tokenIn: Token,
+        addressRules: USwapMultiSwapApi.AddressRules? = nil
+    ) -> Bool {
+        if let destinationRule = addressRules?.destination {
+            return destinationRule.prefersUnified
+        }
+
+        switch providerId.uppercased() {
+        case USwapProviderInfo.maya.id:
+            return !tokenIn.blockchainType.memoRidesOpReturn
+        case USwapProviderInfo.near.id:
+            return true
+        case USwapProviderInfo.thorChain.id, "THORCHAIN_MEMOLESS", USwapProviderInfo.houdiniPrivate.id:
+            return false
+        default:
+            return false
+        }
+    }
+
+    /// Resolves the effective list of quotable provider IDs from cached/synced `SwapProviderRecord`s.
+    /// Every active provider (including aggregator-routed `THORCHAIN`) follows `/v3/providers`
+    /// consistently and is omitted whenever `/v3/providers` has not synced, omits it, or marks it
+    /// `suspended: true`.
+    static func effectiveProviderIds(records: [SwapProviderRecord]) -> [String] {
+        records
+            .filter { !$0.suspended && !$0.providerId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .map(\.providerId)
     }
 
     func sync() {
@@ -81,48 +104,40 @@ class MultiSwapProviderManager {
             return
         }
 
-        Task { [weak self, networkManager, storage, baseUrl, headers] in
+        Task { [weak self, api, storage] in
             do {
-                let responses: [ProviderResponse] = try await networkManager.fetch(url: "\(baseUrl)/providers", headers: headers)
+                let descriptors = try await api.providers()
                 let timestamp = Date().timeIntervalSince1970
 
-                // A wholly suspended provider is dropped here rather than filtered per-pair later —
-                // there is no pair it can serve, so it should not produce a card at all.
-                let records = responses.filter { !$0.suspended }.enumerated().map { position, response in
-                    Self.record(response: response, position: position, timestamp: timestamp)
-                }
+                // Ignore `quotes: false` entries per TC Aggregator v3 (#5 §3F). Keep `suspended: true`
+                // rows in storage so `effectiveProviderIds` filters suspended providers cleanly.
+                let records = descriptors
+                    .filter { $0.quotes && !$0.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                    .enumerated()
+                    .map { position, descriptor in
+                        Self.record(descriptor: descriptor, position: position, timestamp: timestamp)
+                    }
 
-                // Stored before it is published, with the timestamp on the rows themselves: a failed
-                // write, like a failed fetch, leaves the previous list and timestamp in place, so the
-                // next `sync()` — the swap screen calls it on appear — retries instead of waiting out
-                // the hour.
                 try storage.save(providers: records)
 
                 await MainActor.run { [weak self] in
                     self?.apply(records: records)
                 }
             } catch {
-                // Logged because an install that has never held a list stays without providers until
-                // that retry.
+                // Logged because an install that has never held a list waits for a successful sync
+                // before offering aggregator providers.
                 print("[MultiSwapProviderManager] provider sync failed: \(error)")
             }
         }
     }
 
-    /// Replaces every published value from one provider list — the stored table at launch or a fresh
-    /// sync — so the in-memory state never mixes two syncs.
-    ///
-    /// Runs on the main thread (`Core` builds the manager there, and `sync` hops to the main actor):
-    /// `@PostPublished` is a bare `PassthroughSubject` fired synchronously from `didSet`, with no
-    /// synchronisation of its own, and `MultiSwapViewModel` reads these properties from the main
-    /// thread. `providers` is assigned LAST — it is the signal the view model subscribes to, so
-    /// everything it will read must already be in place by the time that assignment publishes.
     private func apply(records: [SwapProviderRecord]) {
         var suspensionsByProvider = [String: [SwapSuspension]]()
         var executionTypes = [String: String]()
         var amlPolicies = [String: SwapProviderType]()
+        var exactOutputProviders = Set<String>()
 
-        for record in records {
+        for record in records where !record.suspended {
             let rules = Self.decode(suspensions: record.suspensions)
             if !rules.isEmpty {
                 suspensionsByProvider[record.providerId] = rules
@@ -132,27 +147,33 @@ class MultiSwapProviderManager {
                 executionTypes[record.providerId] = executionType
             }
 
-            // An absent or unknown value (e.g. a future level) leaves the provider unrated; never defaulted.
             if let amlPolicy = record.amlPolicy, let type = SwapProviderType(rawValue: amlPolicy.lowercased()) {
                 amlPolicies[record.providerId] = type
+            }
+
+            if record.exactOutput {
+                exactOutputProviders.insert(record.providerId)
             }
         }
 
         executionTypesLock.withLock { _executionTypes = executionTypes }
         amlPoliciesLock.withLock { _amlPolicies = amlPolicies }
+        exactOutputLock.withLock { _exactOutputProviders = exactOutputProviders }
         suspensions = SwapSuspensionIndex(byProvider: suspensionsByProvider)
-        splitProviders = records.filter(\.split).map(\.providerId)
-        providers = records.map(\.providerId)
+        splitProviders = records.filter { !$0.suspended && $0.split }.map(\.providerId)
+        providers = Self.effectiveProviderIds(records: records)
     }
 
-    private static func record(response: ProviderResponse, position: Int, timestamp: TimeInterval) -> SwapProviderRecord {
+    private static func record(descriptor: USwapMultiSwapApi.ProviderDescriptor, position: Int, timestamp: TimeInterval) -> SwapProviderRecord {
         SwapProviderRecord(
-            providerId: response.provider,
+            providerId: descriptor.id,
             position: position,
-            executionType: response.executionType,
-            amlPolicy: response.amlPolicy,
-            split: response.split,
-            suspensions: encode(suspensions: response.suspensions),
+            executionType: descriptor.executionType.isEmpty ? nil : descriptor.executionType,
+            amlPolicy: descriptor.amlPolicy,
+            split: descriptor.splitSwaps,
+            suspended: descriptor.suspended,
+            exactOutput: descriptor.exactOutput,
+            suspensions: encode(suspensions: descriptor.suspensions),
             lastSyncTimestamp: timestamp
         )
     }
@@ -188,19 +209,24 @@ class MultiSwapProviderManager {
 extension MultiSwapProviderManager {
     struct ProviderResponse: ImmutableMappable {
         let provider: String
+        /// Whether this provider returns swap quotes (`quotes: false` entries are ignored for swaps).
+        let quotes: Bool
+        /// Whether the provider supports `buyAmount` (exact-output) quotes.
+        let exactOutput: Bool
         /// Whole-provider kill switch.
         let suspended: Bool
         let suspensions: [SwapSuspension]
-        /// How the provider settles (`thorchain_deposit`, `signed_transaction`, ...).
+        /// How the provider settles (`thorchain_deposit`, `signed_transaction`, `transfer`).
         let executionType: String?
         /// `excellent` | `good` | `fair`; mapped to `SwapProviderType` when the stored list is applied.
         let amlPolicy: String?
-        /// Whether the provider serves the `/v3/split/*` endpoints (one deposit delivered to several
-        /// addresses), i.e. can be quoted on the Private swap tab.
+        /// Whether the provider serves the `/v3/split/*` endpoints.
         let split: Bool
 
         init(map: Map) throws {
             provider = try map.value("provider")
+            quotes = (try? map.value("quotes")) ?? true
+            exactOutput = (try? map.value("exactOutput")) ?? false
             suspended = (try? map.value("suspended")) ?? false
             suspensions = (try? map.value("suspensions")) ?? []
             executionType = try? map.value("executionType")
