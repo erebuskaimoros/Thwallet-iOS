@@ -145,8 +145,18 @@ public struct XrpExecutable: ISwapExecutable {
     public let token: Token
     public let address: String
     public let amount: Decimal
-    /// The provider's crediting identifier: a field of the Payment, never a memo.
+    /// The provider's crediting identifier on `.transfer` routes: a field of the Payment, never a memo.
     public let destinationTag: UInt32?
+    /// Vault-deposit swap memo carried in XRPL `Memos` on `.thorchainDeposit` routes.
+    public let memo: String?
+
+    public init(token: Token, address: String, amount: Decimal, destinationTag: UInt32?, memo: String? = nil) {
+        self.token = token
+        self.address = address
+        self.amount = amount
+        self.destinationTag = destinationTag
+        self.memo = memo
+    }
 }
 
 public struct NearExecutable: ISwapExecutable {

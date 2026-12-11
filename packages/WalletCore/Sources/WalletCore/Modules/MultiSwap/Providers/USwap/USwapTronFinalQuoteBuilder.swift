@@ -17,6 +17,17 @@ final class USwapTronFinalQuoteBuilder: USwapFinalQuoteBuilder {
     }
 
     func build(input: USwapFinalQuoteFactory.Input) async throws -> SwapFinalQuote {
+        if case .thorchainDeposit = input.response.execution {
+            guard let signable = input.response.execution?.primarySignable,
+                  signable.kind == "tron",
+                  let jsonObject = signable.innerTx as? [String: Any]
+            else {
+                throw USwapMultiSwapProvider.SwapError.invalidTransactionData
+            }
+
+            return try await buildCreated(input: input, jsonObject: jsonObject)
+        }
+
         if let signable = input.response.execution?.primarySignable, signable.kind == "tron",
            let jsonObject = signable.innerTx as? [String: Any]
         {
@@ -30,17 +41,72 @@ final class USwapTronFinalQuoteBuilder: USwapFinalQuoteBuilder {
         return try await buildTransfer(input: input, deposit: deposit)
     }
 
-    // server-built transaction: estimate and sign as is
+    // server-built transaction: validate (for thorchain_deposit), estimate and sign as is
     private func buildCreated(input: USwapFinalQuoteFactory.Input, jsonObject: [String: Any]) async throws -> SwapFinalQuote {
+        var requiresFeeCallValueNormalization = false
+        let validated: ThorChainTronDeposit.ValidatedTransaction?
+
+        if case .thorchainDeposit = input.response.execution {
+            guard let tronKitWrapper = tronKitManager.tronKitWrapper else {
+                throw USwapMultiSwapProvider.SwapError.noTronAdapter
+            }
+
+            let checked = try ThorChainTronDeposit.validateVaultDeposit(
+                jsonObject: jsonObject,
+                execution: input.response.execution,
+                tokenIn: input.tokenIn,
+                amountIn: input.amountIn,
+                ownerAddress: tronKitWrapper.tronKit.receiveAddress
+            )
+            requiresFeeCallValueNormalization = checked.requiresFeeCallValueNormalization
+            validated = checked
+        } else {
+            validated = nil
+        }
+
         let transaction = try Mapper<CreatedTransactionResponse>().map(JSON: jsonObject)
+        if let validated {
+            guard transaction.txID == validated.txID, transaction.rawDataHex == validated.rawDataHex else {
+                throw USwapMultiSwapProvider.SwapError.invalidTransactionData
+            }
+        }
 
         var fees: [TronKit.Fee] = []
         var transactionError: Error?
 
         if let tronKitWrapper = tronKitManager.tronKitWrapper {
             do {
+                if !input.tokenIn.type.isNative {
+                    if let adapter = adapterManager.adapter(for: input.tokenIn) as? ISendTronAdapter {
+                        if adapter.balanceData.available < input.amountIn {
+                            throw TronSendHelper.TransactionError.insufficientTokenBalance(balance: adapter.balanceData.available, token: input.tokenIn)
+                        }
+                    } else if case let .eip20(contractAddress) = input.tokenIn.type,
+                              let address = try? TronKit.Address(address: contractAddress),
+                              let rawRequired = input.tokenIn.rawAmount(input.amountIn)
+                    {
+                        let rawBalance = tronKitWrapper.tronKit.trc20Balance(contractAddress: address)
+                        if rawBalance < rawRequired {
+                            throw TronSendHelper.TransactionError.insufficientTokenBalance(
+                                balance: input.tokenIn.decimalValue(value: rawBalance),
+                                token: input.tokenIn
+                            )
+                        }
+                    }
+                }
+
+                // `TronKit@1.5.2` `TriggerSmartContract.init(map:)` throws when `"call_value"` is omitted.
+                // Estimate fees against a normalized copy while keeping the original `transaction` verbatim for broadcast.
+                let feeTransaction: CreatedTransactionResponse
+                if requiresFeeCallValueNormalization {
+                    let normalizedJson = ThorChainTronDeposit.normalizingMissingCallValueForFeeEstimation(jsonObject)
+                    feeTransaction = try Mapper<CreatedTransactionResponse>().map(JSON: normalizedJson)
+                } else {
+                    feeTransaction = transaction
+                }
+
                 let result = try await TronSendHelper.estimateFees(
-                    createdTransaction: transaction,
+                    createdTransaction: feeTransaction,
                     tronKit: tronKitWrapper.tronKit,
                     tokenIn: input.tokenIn,
                     amountIn: input.amountIn
@@ -60,7 +126,7 @@ final class USwapTronFinalQuoteBuilder: USwapFinalQuoteBuilder {
             slippage: input.slippage,
             estimatedTime: input.response.estimatedTime,
             createdTransaction: transaction,
-            transferIntent: transferIntent(input: input),
+            transferIntent: Self.transferIntent(input: input),
             fees: fees,
             transactionError: transactionError,
             toAddress: input.destinationAddress,
@@ -124,7 +190,7 @@ final class USwapTronFinalQuoteBuilder: USwapFinalQuoteBuilder {
             estimatedTime: input.response.estimatedTime,
             createdTransaction: nil,
             transfer: transfer,
-            transferIntent: transferIntent(input: input),
+            transferIntent: Self.transferIntent(input: input),
             fees: fees,
             transactionError: transactionError,
             toAddress: input.destinationAddress,
@@ -133,7 +199,13 @@ final class USwapTronFinalQuoteBuilder: USwapFinalQuoteBuilder {
         )
     }
 
-    private func transferIntent(input: USwapFinalQuoteFactory.Input) -> TronTransferIntent? {
+    static func transferIntent(input: USwapFinalQuoteFactory.Input) -> TronTransferIntent? {
+        // Never misclassify a `thorchain_deposit` route as a plain p2p TRC-20 transfer: the
+        // swap memo must ride the validated `createdTransaction` (in `raw_data.data` or router calldata).
+        if case .thorchainDeposit = input.response.execution {
+            return nil
+        }
+
         guard let depositAddress = input.response.execution?.depositAddress,
               case let .eip20(tokenAddress) = input.tokenIn.type,
               let token = try? TronKit.Address(address: tokenAddress),

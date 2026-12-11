@@ -1,3 +1,4 @@
+import Foundation
 import HsToolKit
 import MarketKit
 import ZODLSwiftWalletSDK
@@ -65,30 +66,41 @@ final class USwapZcashFinalQuoteBuilder: USwapFinalQuoteBuilder {
             return finalQuote(input: input, proposal: proposal, totalFeeRequired: totalFeeRequired, transactionError: transactionError)
         }
 
-        // Thrown, not folded into `transactionError`: the memo below rides a ZIP-321 payment URI, so
-        // a shielded deposit address encrypts it on-chain (unverifiable that the provider reads it)
-        // and a transparent one carries no memo at all. Neither delivers the identifier, and a
-        // deposit the provider cannot match is unrecoverable. Same for a destination tag or an
-        // unknown attachment kind.
+        // Thrown, not folded into `transactionError`: on ZEC a text attachment would either be
+        // encrypted on-chain (unverifiable that the provider reads it) or impossible on transparent
+        // addresses. Neither delivers the identifier, and a deposit the provider cannot match is
+        // unrecoverable. Same for a destination tag or an unknown attachment kind.
         let memoText = try USwapMultiSwapApi.Attachment.memo(
             deposit.attachment,
             memoType: input.tokenIn.blockchainType.memoType
         )
 
+        // Convert to exact `Zatoshi(Int64)` before proposing so `THORCHAIN_MEMOLESS` (whose final
+        // 5 zatoshi digits encode the swap reference) never suffers silent rounding, `Double`
+        // conversion, or ZIP-321 URI re-parsing.
+        let zatoshiAmount = try Self.transferZatoshi(amountIn: input.amountIn, isStub: deposit.isStub)
+
         do {
             let memo = try memoText.map { try Memo(string: $0) }
-            let output = ZcashAdapter.TransferOutput(
-                amount: input.amountIn.rounded(decimal: 8),
+            proposal = try await adapter.sendProposal(
+                zatoshi: zatoshiAmount,
                 address: adapterRecipient,
                 memo: memo
             )
-            proposal = try await adapter.sendProposal(outputs: [output])
             totalFeeRequired = proposal?.totalFeeRequired()
         } catch {
             transactionError = error
         }
 
         return finalQuote(input: input, proposal: proposal, totalFeeRequired: totalFeeRequired, transactionError: transactionError)
+    }
+
+    static func transferZatoshi(amountIn: Decimal, isStub: Bool) throws -> Zatoshi {
+        let effectiveAmount = isStub ? amountIn.rounded(decimal: 8) : amountIn
+        guard let zatoshi = ZcashSendService.exactZatoshi(from: effectiveAmount) else {
+            throw USwapMultiSwapProvider.SwapError.invalidTransactionData
+        }
+        return Zatoshi(zatoshi)
     }
 
     private func finalQuote(

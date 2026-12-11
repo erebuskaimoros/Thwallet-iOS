@@ -478,6 +478,10 @@ extension ZcashAdapter {
         max(0, balanceData.available)
     }
 
+    static func exactZatoshi(from amount: Decimal) -> Int64? {
+        ZcashSendService.exactZatoshi(from: amount)
+    }
+
     func sendProposal(
         amount: Decimal,
         address: Recipient,
@@ -485,6 +489,15 @@ extension ZcashAdapter {
         zip317MarginalFee: Zatoshi = ZcashAdapter.defaultZip317MarginalFee
     ) async throws -> Proposal {
         try await sendService.sendProposal(amount: amount, address: address, memo: memo, zip317MarginalFee: zip317MarginalFee)
+    }
+
+    func sendProposal(
+        zatoshi: Zatoshi,
+        address: Recipient,
+        memo: Memo?,
+        zip317MarginalFee: Zatoshi = ZcashAdapter.defaultZip317MarginalFee
+    ) async throws -> Proposal {
+        try await sendService.sendProposal(zatoshi: zatoshi, address: address, memo: memo, zip317MarginalFee: zip317MarginalFee)
     }
 
     func sendProposal(

@@ -28,6 +28,7 @@ class XrpSwapBroadcaster: ISwapBroadcaster {
             amount: executable.amount,
             address: executable.address,
             destinationTag: executable.destinationTag,
+            memo: executable.memo,
             signer: signer
         )
 

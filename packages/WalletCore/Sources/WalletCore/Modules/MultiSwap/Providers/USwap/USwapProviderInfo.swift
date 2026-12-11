@@ -96,6 +96,14 @@ public extension USwapProviderInfo {
         acceptsUnifiedZcashRefund: false
     )
 
+    static let thorChainMemoless = USwapProviderInfo(
+        id: "THORCHAIN_MEMOLESS",
+        name: "THORChain Memoless",
+        icon: "swap_provider_thorchain",
+        requireTerms: true,
+        acceptsUnifiedZcashRefund: false
+    )
+
     static let maya = USwapProviderInfo(
         id: "MAYACHAIN",
         name: "Maya Protocol",

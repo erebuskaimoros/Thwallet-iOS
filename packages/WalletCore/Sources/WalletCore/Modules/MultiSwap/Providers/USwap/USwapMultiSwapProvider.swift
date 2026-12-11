@@ -149,6 +149,13 @@ public final class USwapMultiSwapProvider: IMultiSwapProvider {
             }
         }
 
+        if Self.isThorChainMemoless(providerId: subProvider.info.id), result.response.execution != nil {
+            // `THORCHAIN_MEMOLESS` is a transfer provider whose real execution (with its 5-digit
+            // reference encoded in `execution.amount`) is created exclusively at `/v3/commit`;
+            // refuse any pre-commit execution on preview so preview stays stub-only.
+            throw SwapError.invalidTransactionData
+        }
+
         if case let .thorchainDeposit(_, _, memo, _, _, _, _, _) = result.response.execution {
             try ThorChainSwapMemo.validate(memo, expectedDestination: result.destinationAddress, blockchainType: tokenOut.blockchainType)
         }
@@ -242,7 +249,7 @@ public final class USwapMultiSwapProvider: IMultiSwapProvider {
             }
             // Only a transfer is ever accepted at commit: it is rebuilt locally from the deposit
             // address and attachment, never signed from server-supplied transaction data.
-            guard case let .transfer(_, _, committedExecutionAmount, _, _) = execution else {
+            guard case let .transfer(chain, depositAddress, committedExecutionAmount, attachment, _) = execution else {
                 throw SwapError.invalidTransactionData
             }
             // The order's floor can only hold or improve on what the user confirmed.
@@ -250,13 +257,29 @@ public final class USwapMultiSwapProvider: IMultiSwapProvider {
                 throw SwapError.invalidTransactionData
             }
 
-            // Honor the committed transfer amount (`execution.amount` / `commit.sellAmount`) so
-            // transfer protocols that adjust the deposit amount downward (e.g. memoless ref digits
-            // or exact-output buffer adjustments) send the exact expected amount. Refuse any
-            // non-positive amount or any amount exceeding what the user authorized on confirm.
-            let effectiveAmountIn = committedExecutionAmount ?? commit.sellAmount ?? context.amountIn
-            guard effectiveAmountIn > 0, effectiveAmountIn <= context.amountIn else {
-                throw SwapError.invalidTransactionData
+            let effectiveAmountIn: Decimal
+            if Self.isThorChainMemoless(providerId: subProvider.info.id) {
+                guard !depositAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      USwapAssetRepository.blockchainType(forChain: chain) == context.tokenIn.blockchainType
+                else {
+                    throw SwapError.invalidTransactionData
+                }
+
+                effectiveAmountIn = try Self.validatedMemolessTransferAmount(
+                    committedExecutionAmount: committedExecutionAmount,
+                    attachment: attachment,
+                    authorizedAmountIn: context.amountIn
+                )
+            } else {
+                // Honor the committed transfer amount (`execution.amount` / `commit.sellAmount`) so
+                // transfer protocols that adjust the deposit amount downward (e.g. exact-output
+                // buffer adjustments) send the exact expected amount. Refuse any non-positive
+                // amount or any amount exceeding what the user authorized on confirm.
+                let resolved = committedExecutionAmount ?? commit.sellAmount ?? context.amountIn
+                guard !resolved.isNaN, resolved > 0, resolved <= context.amountIn else {
+                    throw SwapError.invalidTransactionData
+                }
+                effectiveAmountIn = resolved
             }
 
             let response = context.response.merging(commit: commit)
@@ -296,8 +319,9 @@ public final class USwapMultiSwapProvider: IMultiSwapProvider {
 
         // No execution at commit: only a preview that carried its real execution (signed_transaction,
         // thorchain_deposit, or a transfer already resolved at preview) can be
-        // executed as previewed. A transfer preview built against the stub has nothing to send to.
-        guard context.response.execution != nil else {
+        // executed as previewed. `THORCHAIN_MEMOLESS` MUST always receive its referenced transfer
+        // execution at commit, and a transfer preview built against the stub has nothing to send to.
+        guard !Self.isThorChainMemoless(providerId: subProvider.info.id), context.response.execution != nil else {
             throw SwapError.noTransactionData
         }
         guard finalQuote.canSwap, !(finalQuote.executable(tokenIn: context.tokenIn) is UnsupportedExecutable) else {
@@ -672,6 +696,33 @@ extension USwapMultiSwapProvider {
         default:
             false
         }
+    }
+
+    static func isThorChainMemoless(providerId: String) -> Bool {
+        providerId.uppercased() == USwapProviderInfo.thorChainMemoless.id
+    }
+
+    /// Validates a `THORCHAIN_MEMOLESS` commit transfer:
+    /// - requires an explicit `execution.amount` (never falls back to `commit.sellAmount` or preview `amountIn`)
+    /// - rejects any non-nil `attachment` (memoless carries its swap reference in the dust digits, never a memo)
+    /// - enforces `0 < amount <= authorizedAmountIn`
+    /// - enforces exact `1e-8` zatoshi precision (rejects > 8 fractional digits that would silently round)
+    static func validatedMemolessTransferAmount(
+        committedExecutionAmount: Decimal?,
+        attachment: USwapMultiSwapApi.Attachment?,
+        authorizedAmountIn: Decimal
+    ) throws -> Decimal {
+        guard attachment == nil,
+              let amount = committedExecutionAmount,
+              !amount.isNaN,
+              amount > 0,
+              amount <= authorizedAmountIn,
+              ZcashSendService.exactZatoshi(from: amount) != nil
+        else {
+            throw SwapError.invalidTransactionData
+        }
+
+        return amount
     }
 
     // MEV protection is a property of the route, not the provider: only a server-built signed

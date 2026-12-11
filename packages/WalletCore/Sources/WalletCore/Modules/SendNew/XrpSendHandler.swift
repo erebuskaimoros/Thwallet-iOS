@@ -84,7 +84,7 @@ extension XrpSendHandler: ISendHandlerRefCapturing {
 
         switch data.data {
         case let .payment(amount, address):
-            return try await adapter.send(amount: amount, address: address, destinationTag: data.destinationTag, signer: signer)
+            return try await adapter.send(amount: amount, address: address, destinationTag: data.destinationTag, memo: nil, signer: signer)
         case let .trustSet(currency, issuer, limit):
             return try await adapter.setTrustLine(currency: currency, issuer: issuer, limit: limit, signer: signer)
         }

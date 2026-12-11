@@ -57,9 +57,10 @@ class MultiSwapProviderManager {
 
     /// Whether a swap selling `tokenIn` through this provider can pay its ZEC output to a shielded /
     /// unified receiver. Prefers route-level `addressRules.destination` from `/v3/rate` or `/v3/preview`
-    /// when available; otherwise uses the TC Aggregator v3 provider policy (THORCHAIN / HOUDINI_PRIVATE
-    /// are transparent-only; MAYACHAIN supports unified unless the sell chain's memo rides OP_RETURN
-    /// such as BTC/BCH/LTC/DASH/DOGE; NEAR supports unified Orchard|transparent). Safe to call off-main.
+    /// when available; otherwise uses the TC Aggregator v3 provider policy (THORCHAIN /
+    /// THORCHAIN_MEMOLESS / HOUDINI_PRIVATE are transparent-only; MAYACHAIN supports unified unless
+    /// the sell chain's memo rides OP_RETURN such as BTC/BCH/LTC/DASH/DOGE; NEAR supports unified
+    /// Orchard|transparent). Safe to call off-main.
     func deliversShieldedZcash(
         providerId: String,
         tokenIn: Token,
@@ -82,7 +83,7 @@ class MultiSwapProviderManager {
             return !tokenIn.blockchainType.memoRidesOpReturn
         case USwapProviderInfo.near.id:
             return true
-        case USwapProviderInfo.thorChain.id, "THORCHAIN_MEMOLESS", USwapProviderInfo.houdiniPrivate.id:
+        case USwapProviderInfo.thorChain.id, USwapProviderInfo.thorChainMemoless.id, USwapProviderInfo.houdiniPrivate.id:
             return false
         default:
             return false

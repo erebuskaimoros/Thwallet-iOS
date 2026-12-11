@@ -41,8 +41,64 @@ class ZcashSendService {
         self.logger = logger
     }
 
+    static let zatoshiPerZec: Int64 = 100_000_000
+    static let maxZecSupply: Int64 = 21_000_000
+    static let maxZatoshi: Int64 = maxZecSupply * zatoshiPerZec
+
+    /// Converts a positive ZEC `Decimal` with at most 8 fractional digits into an exact zatoshi
+    /// `Int64` without passing through binary floating point (`Double`). Returns `nil` for NaN,
+    /// non-positive amounts, sub-zatoshi precision (> 8 fractional digits), or amounts above the
+    /// 21M ZEC supply cap (which `Zatoshi` would otherwise clamp silently).
+    static func exactZatoshi(from amount: Decimal) -> Int64? {
+        guard !amount.isNaN, amount.isFinite, amount > 0, amount <= Decimal(maxZecSupply) else {
+            return nil
+        }
+
+        var scaled = amount * Decimal(zatoshiPerZec)
+        var rounded = Decimal()
+        NSDecimalRound(&rounded, &scaled, 0, .plain)
+
+        guard scaled == rounded,
+              rounded >= 1,
+              rounded <= Decimal(maxZatoshi)
+        else {
+            return nil
+        }
+
+        let integerString = NSDecimalNumber(decimal: rounded).description(withLocale: Locale(identifier: "en_US_POSIX"))
+        guard let zatoshi = Int64(integerString),
+              zatoshi > 0,
+              zatoshi <= maxZatoshi,
+              Decimal(zatoshi) == scaled
+        else {
+            return nil
+        }
+
+        return zatoshi
+    }
+
+    static func paymentURIAmountString(_ amount: Decimal) -> String {
+        NSDecimalNumber(decimal: amount).description(withLocale: Locale(identifier: "en_US_POSIX"))
+    }
+
     func sendProposal(
         amount: Decimal,
+        address: Recipient,
+        memo: Memo?,
+        zip317MarginalFee: Zatoshi = ZcashSendService.defaultZip317MarginalFee
+    ) async throws -> Proposal {
+        let amountInZatoshi = Self.exactZatoshi(from: amount).map { Zatoshi($0) }
+            ?? Zatoshi.from(decimal: amount.rounded(decimal: 8))
+        return try await sendProposal(
+            zatoshi: amountInZatoshi,
+            address: address,
+            memo: memo,
+            zip317MarginalFee: zip317MarginalFee
+        )
+    }
+
+    func sendProposal(
+        zatoshi: Zatoshi,
         address: Recipient,
         memo: Memo?,
         zip317MarginalFee _: Zatoshi = ZcashSendService.defaultZip317MarginalFee
@@ -51,13 +107,11 @@ class ZcashSendService {
             throw AppError.ZcashError.noAccountId
         }
 
-        let amountInZatoshi = Zatoshi.from(decimal: amount)
-
         do {
             return try await synchronizer.proposeTransfer(
                 accountUUID: accountId,
                 recipient: address,
-                amount: amountInZatoshi,
+                amount: zatoshi,
                 memo: memo
             )
         } catch {
@@ -93,9 +147,10 @@ class ZcashSendService {
         var queryItems: [URLQueryItem] = []
 
         for (index, output) in outputs.enumerated() {
+            let formattedAmount = Self.paymentURIAmountString(output.amount)
             if index == 0 {
                 queryItems.append(URLQueryItem(name: "address", value: output.address.stringEncoded))
-                queryItems.append(URLQueryItem(name: "amount", value: output.amount.description))
+                queryItems.append(URLQueryItem(name: "amount", value: formattedAmount))
 
                 if let memo = output.memo, let string = memo.toString() {
                     let base64url = encodeBase64URL(string)
@@ -103,7 +158,7 @@ class ZcashSendService {
                 }
             } else {
                 queryItems.append(URLQueryItem(name: "address.\(index)", value: output.address.stringEncoded))
-                queryItems.append(URLQueryItem(name: "amount.\(index)", value: output.amount.description))
+                queryItems.append(URLQueryItem(name: "amount.\(index)", value: formattedAmount))
 
                 if let memo = output.memo, let string = memo.toString() {
                     let base64url = encodeBase64URL(string)
@@ -165,10 +220,12 @@ class ZcashSendService {
         return Single.create { [weak self] observer in
             Task { [weak self] in
                 do {
+                    let amountInZatoshi = ZcashSendService.exactZatoshi(from: amount).map { Zatoshi($0) }
+                        ?? Zatoshi.from(decimal: amount.rounded(decimal: 8))
                     guard let proposal = try await self?.synchronizer.proposeTransfer(
                         accountUUID: accountId,
                         recipient: address,
-                        amount: Zatoshi.from(decimal: amount),
+                        amount: amountInZatoshi,
                         memo: memo /* , zip317MarginalFee: zip317MarginalFee */
                     ) else {
                         observer(.error(AppError.unknownError))

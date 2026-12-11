@@ -60,22 +60,22 @@ from Unstoppable's `swap-api.unstoppable.money/v3` to THORChain's Swap API v3
 (`https://api.thorchain.org/v3`, `thorchain/client/aggregator!4`) and switched
 active THORChain swaps onto the same v3 pipeline.
 
-- **All 13 active swap providers route through TC Aggregator v3.** Active
+- **All 14 active swap providers route through TC Aggregator v3.** Active
   THORChain swaps now route through `https://api.thorchain.org/v3` (`THORCHAIN`
   via `thorChainUSwapEntry` in `SwapProviderResolver` on iOS; `u_THORCHAIN` on
   Android), alongside `MAYACHAIN`, `NEAR`, `LIFI`, `CIRCLE`, `JUPITER`,
   `ONEINCH`, `BARTER`, `UNISWAP`, `PANCAKESWAP_API`, `STELLAR_DEX`,
-  `AXELAR_ITS`, and `HOUDINI_PRIVATE`. `THORCHAIN` now batches into
-  `USwapRateBatcher`'s `POST /v3/rate` requests. `THORCHAIN_MEMOLESS` is omitted
-  for now while transfer `execution.amount` is defensively enforced and
-  persisted via `SwapCommitment.amountIn`. Removed Unstoppable providers live in
-  `SwapProviderFactory.retiredProviderNames` for history rendering, and
+  `AXELAR_ITS`, `HOUDINI_PRIVATE`, and **`THORCHAIN_MEMOLESS`** (scoped strictly
+  to native ZEC sells so ZEC->THORChain swaps work without duplicating
+  `THORCHAIN` on non-ZEC swaps). `THORCHAIN` and `THORCHAIN_MEMOLESS` batch into
+  `USwapRateBatcher`'s `POST /v3/rate` requests. Removed Unstoppable providers
+  live in `SwapProviderFactory.retiredProviderNames` for history rendering, and
   `PrivateSend` disables cleanly without `NEAR_CONFIDENTIAL` until an
   exact-output `privacy: "basic"` provider exists.
-  `MultiSwapProviderManager.effectiveProviderIds(records:)` now follows
-  `/v3/providers` consistently for all 13 providers (filtering `suspended: true`
-  with no offline force-injection).
-- **Hardened `thorchain_deposit`, sell-chain gating, and ZEC guards.**
+  `MultiSwapProviderManager.effectiveProviderIds(records:)` follows
+  `/v3/providers` consistently for all 14 active providers (filtering
+  `suspended: true` with no offline force-injection).
+- **Hardened `thorchain_deposit` across TRON, SOL, XRP & ZEC-memoless parity.**
   `USwapMultiSwapProvider.requiresThorChainDepositExecution` refuses missing or
   downgraded non-`thorchain_deposit` executions on `THORCHAIN`/`MAYACHAIN`;
   `ThorChainSwapMemo.validate` checks swap syntax and destination equality
@@ -85,15 +85,40 @@ active THORChain swaps onto the same v3 pipeline.
   overflow-safe memo bounds, and decoded memo equality); and
   `USwapThorChainFinalQuoteBuilder` resolves `cosmos_memo` `.send` vs
   `.deposit` paths cleanly while failing closed on empty non-`cosmos_memo`
-  vaults. `SwapProviderResolver.supportsThorChainDeposit(token:providerId:)`
-  enforces an explicit sell-chain allowlist (EVM, UTXO, and THORChain/Maya
-  settlement chains, with ZEC sell permitted on `MAYACHAIN` only via
-  `shieldedMemoAddress` and excluded on `THORCHAIN` because `ZcashAdapter`
-  cannot build transparent `OP_RETURN`; ZEC and XRP remain supported on the buy
-  side). `USwapProviderInfo.thorChain.acceptsUnifiedZcashRefund` is pinned
-  `false`, and `effectiveZcashDestinationRule` / `validateZcashDestination`
-  enforce transparent/TEX ZEC destinations for `THORCHAIN` even when `/v3/rate`
-  or `/v3/preview` omits `addressRules` (matching Android).
+  vaults. All 12 supported external THORChain chains + `THOR` now have buy and
+  sell parity across iOS and Android (leaving only Cosmos Hub `GAIA`):
+  - *XRP (`THORCHAIN` sell, zero kit fork):* local `XrpKit.sendXrp(..., memo:)`
+    with XRPL `Memos` (`<= 999` UTF-8 bytes / 1024-byte serialized budget),
+    native XRP only, classic untrimmed `r...` check rejecting tagged
+    X-addresses, keeping `.transfer` strictly `destinationTag`-only.
+  - *SOL (`THORCHAIN` sell, zero kit fork):* `ThorChainSolanaDeposit` builds a
+    local Legacy wire tx (`SystemProgram.Transfer` + SPL Memo v2 `<= 566` UTF-8
+    bytes) when `delivery.unsignedTx` is absent and strictly validates both
+    local and server-built Legacy/V0 txs (zero ALTs, single signer =
+    `sourceAddress`, strict `accountKeys` allowlist, exact UTF-8 memo bytes,
+    and `ComputeBudget` priority-fee cap `<= 0.1 SOL` paired with
+    `SetComputeUnitLimit`).
+  - *TRON (`THORCHAIN` sell):* unblocked `.tron` in `supportsThorChainDeposit`;
+    `ThorChainTronDeposit` validates `SHA256(raw_data_hex) == txID`, explicit
+    `visible == false`, 32-bit-tag-bounded pure-Swift protobuf + JSON
+    cross-checks (`ref_block_*`, `expiration`, `timestamp`, `fee_limit`,
+    `Permission_id == 0`, empty `auths`/`scripts`, `raw_data.data` UTF-8 memo)
+    for native TRX (`TransferContract`), live TRC-20 direct `transfer()`
+    (`a9059cbb`), and router `depositWithExpiry` (`44bc937b`).
+    `USwapTronFinalQuoteBuilder` normalizes omitted `call_value` to `0` on a
+    fee-estimation copy only while preserving verbatim broadcast JSON and
+    enforcing TRC-20 balance checks.
+  - *ZEC (`THORCHAIN_MEMOLESS` sell + transparent buy guards):* direct
+    `THORCHAIN` ZEC sells stay excluded (Zodl lacks transparent `OP_RETURN`;
+    `MAYACHAIN` keeps ZEC sells via `shieldedMemoAddress`), while native ZEC
+    sells route via `THORCHAIN_MEMOLESS` (`transfer`, transparent `t1...`
+    `refundAddress`, `shouldIncludeSourceAddress: { _ in false }`, refuses any
+    preview `execution`, unconditionally requires `commit.execution` with
+    explicit `execution.amount` and exact 128-bit `ZcashSendService.exactZatoshi`
+    -> `synchronizer.proposeTransfer(zatoshi:)`). Both `THORCHAIN` and
+    `THORCHAIN_MEMOLESS` pin `acceptsUnifiedZcashRefund = false` and enforce
+    transparent/TEX ZEC destinations even when `/v3/rate` or `/v3/preview` omits
+    `addressRules`.
 - **Legacy native THORChain continuity and zero-affiliate guard intact.**
   Pre-migration `"THORCHAIN"` rows (`providerSwapId == nil` or blank, matched by
   `USwapTracker.usesLegacyThorNodeTracker`) continue tracking directly against

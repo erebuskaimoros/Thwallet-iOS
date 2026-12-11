@@ -4,14 +4,88 @@ import HsToolKit
 import ObjectMapper
 
 public final class USwapMultiSwapApi {
+    // Strictly parses a POSIX decimal string (no trailing junk, no locale commas, no NaN/Inf)
+    // directly into 128-bit base-10 `Decimal` without passing through binary `Double`.
+    static func parseDecimal(_ raw: String) -> Decimal? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return nil
+        }
+
+        let bytes = Array(trimmed.utf8)
+        var index = 0
+
+        func isDigit(_ byte: UInt8) -> Bool {
+            byte >= 0x30 && byte <= 0x39
+        }
+
+        if bytes[index] == 0x2B || bytes[index] == 0x2D { // '+' or '-'
+            index += 1
+        }
+
+        let intStart = index
+        while index < bytes.count, isDigit(bytes[index]) {
+            index += 1
+        }
+        let hasIntDigits = index > intStart
+
+        var hasFracDigits = false
+        if index < bytes.count, bytes[index] == 0x2E { // '.'
+            index += 1
+            let fracStart = index
+            while index < bytes.count, isDigit(bytes[index]) {
+                index += 1
+            }
+            hasFracDigits = index > fracStart
+            guard hasFracDigits else {
+                return nil
+            }
+        }
+
+        guard hasIntDigits || hasFracDigits else {
+            return nil
+        }
+
+        if index < bytes.count, bytes[index] == 0x65 || bytes[index] == 0x45 { // 'e' or 'E'
+            index += 1
+            if index < bytes.count, bytes[index] == 0x2B || bytes[index] == 0x2D {
+                index += 1
+            }
+            let expStart = index
+            while index < bytes.count, isDigit(bytes[index]) {
+                index += 1
+            }
+            guard index > expStart else {
+                return nil
+            }
+        }
+
+        guard index == bytes.count,
+              let decimal = Decimal(string: trimmed, locale: Locale(identifier: "en_US_POSIX")),
+              !decimal.isNaN,
+              decimal.isFinite
+        else {
+            return nil
+        }
+
+        return decimal
+    }
+
     // Amounts arrive as decimal strings on the amount fields but as bare JSON numbers on
     // providerErrors.minimumAmount/maximumAmount, so both representations are accepted.
     static let decimalTransform = TransformOf<Decimal, Any>(
         fromJSON: { value in
             switch value {
-            case let value as String: return Decimal(string: value)
-            case let value as NSNumber: return Decimal(string: value.stringValue)
-            default: return nil
+            case let value as String:
+                return USwapMultiSwapApi.parseDecimal(value)
+            case let value as NSNumber:
+                // JSON booleans bridge to CFBoolean (which is an NSNumber); never coerce true/false to 1/0.
+                guard CFGetTypeID(value) != CFBooleanGetTypeID() else {
+                    return nil
+                }
+                return USwapMultiSwapApi.parseDecimal(value.stringValue)
+            default:
+                return nil
             }
         },
         toJSON: { value in
@@ -659,12 +733,36 @@ public extension USwapMultiSwapApi {
 
     struct RouteMeta: Equatable {
         public struct ThorChainMeta: Equatable {
+            public struct MemolessMeta: Equatable {
+                public let requestedAmount: Decimal?
+                public let quotedAmount: Decimal?
+                public let maxReduction: Decimal?
+                public let reference: String?
+                public let registrationHash: String?
+
+                public init(
+                    requestedAmount: Decimal? = nil,
+                    quotedAmount: Decimal? = nil,
+                    maxReduction: Decimal? = nil,
+                    reference: String? = nil,
+                    registrationHash: String? = nil
+                ) {
+                    self.requestedAmount = requestedAmount
+                    self.quotedAmount = quotedAmount
+                    self.maxReduction = maxReduction
+                    self.reference = reference
+                    self.registrationHash = registrationHash
+                }
+            }
+
             public let slippageBps: Int?
             public let totalBps: Int?
+            public let memoless: MemolessMeta?
 
-            public init(slippageBps: Int?, totalBps: Int?) {
+            public init(slippageBps: Int?, totalBps: Int?, memoless: MemolessMeta? = nil) {
                 self.slippageBps = slippageBps
                 self.totalBps = totalBps
+                self.memoless = memoless
             }
         }
 
@@ -1104,6 +1202,7 @@ public extension USwapMultiSwapApi {
         // preview already carried the transaction
         public let execution: Execution?
         public let meta: [String: Any]?
+        public let memolessMeta: RouteMeta.ThorChainMeta.MemolessMeta?
 
         public init(
             status: String,
@@ -1115,7 +1214,8 @@ public extension USwapMultiSwapApi {
             replayed: Bool,
             execution: Execution?,
             expectedSellAmount: Decimal? = nil,
-            meta: [String: Any]? = nil
+            meta: [String: Any]? = nil,
+            memolessMeta: RouteMeta.ThorChainMeta.MemolessMeta? = nil
         ) {
             self.status = status
             self.uuid = uuid
@@ -1127,6 +1227,7 @@ public extension USwapMultiSwapApi {
             self.replayed = replayed
             self.execution = execution
             self.meta = meta
+            self.memolessMeta = memolessMeta
         }
     }
 
@@ -1488,7 +1589,32 @@ public extension USwapMultiSwapApi {
         // The previewed route completed by its commit: the order's `uuid`, and for transfer providers
         // the execution (deposit address) and the committed amounts, which may differ from the preview.
         public func merging(commit: CommitResponse) -> SwapResponse {
-            SwapResponse(
+            let mergedMeta: RouteMeta?
+            if let commitMemoless = commit.memolessMeta {
+                let existingThor = meta?.thorchain
+                let existingMemoless = existingThor?.memoless
+                let combinedMemoless = RouteMeta.ThorChainMeta.MemolessMeta(
+                    requestedAmount: commitMemoless.requestedAmount ?? existingMemoless?.requestedAmount,
+                    quotedAmount: commitMemoless.quotedAmount ?? existingMemoless?.quotedAmount,
+                    maxReduction: commitMemoless.maxReduction ?? existingMemoless?.maxReduction,
+                    reference: commitMemoless.reference ?? existingMemoless?.reference,
+                    registrationHash: commitMemoless.registrationHash ?? existingMemoless?.registrationHash
+                )
+                mergedMeta = RouteMeta(
+                    thorchain: RouteMeta.ThorChainMeta(
+                        slippageBps: existingThor?.slippageBps,
+                        totalBps: existingThor?.totalBps,
+                        memoless: combinedMemoless
+                    ),
+                    near: meta?.near,
+                    houdini: meta?.houdini,
+                    pancakeswap: meta?.pancakeswap
+                )
+            } else {
+                mergedMeta = meta
+            }
+
+            return SwapResponse(
                 expectedBuyAmount: commit.expectedBuyAmount ?? expectedBuyAmount,
                 minBuyAmount: commit.minBuyAmount ?? minBuyAmount,
                 buyAsset: buyAsset,
@@ -1510,7 +1636,7 @@ public extension USwapMultiSwapApi {
                 amlPolicy: amlPolicy,
                 accuracy: accuracy,
                 rate: rate,
-                meta: meta
+                meta: mergedMeta
             )
         }
     }
@@ -1892,12 +2018,35 @@ extension USwapMultiSwapApi {
     struct RouteMetaMapping: ImmutableMappable {
         let meta: RouteMeta
 
+        static func parseMemolessMeta(json: [String: Any]) -> RouteMeta.ThorChainMeta.MemolessMeta {
+            let requestedAmount = USwapMultiSwapApi.decimalTransform.transformFromJSON(json["requestedAmount"])
+            let quotedAmount = USwapMultiSwapApi.decimalTransform.transformFromJSON(json["quotedAmount"])
+            let maxReduction = USwapMultiSwapApi.decimalTransform.transformFromJSON(json["maxReduction"])
+            let reference: String? = if let str = json["reference"] as? String {
+                str
+            } else if let num = json["reference"] as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() {
+                num.stringValue
+            } else {
+                nil
+            }
+            let registrationHash = json["registrationHash"] as? String
+
+            return RouteMeta.ThorChainMeta.MemolessMeta(
+                requestedAmount: requestedAmount,
+                quotedAmount: quotedAmount,
+                maxReduction: maxReduction,
+                reference: reference,
+                registrationHash: registrationHash
+            )
+        }
+
         init(map: Map) throws {
             let thorchain: RouteMeta.ThorChainMeta?
-            if map.JSON["thorchain"] is [String: Any] {
+            if let thorchainJson = map.JSON["thorchain"] as? [String: Any] {
                 let slippageBps: Int? = try? map.value("thorchain.slippageBps")
                 let totalBps: Int? = try? map.value("thorchain.totalBps")
-                thorchain = RouteMeta.ThorChainMeta(slippageBps: slippageBps, totalBps: totalBps)
+                let memoless = (thorchainJson["memoless"] as? [String: Any]).map(Self.parseMemolessMeta(json:))
+                thorchain = RouteMeta.ThorChainMeta(slippageBps: slippageBps, totalBps: totalBps, memoless: memoless)
             } else {
                 thorchain = nil
             }
@@ -2184,6 +2333,7 @@ extension USwapMultiSwapApi {
         let replayed: Bool
         let execution: ExecutionResponse?
         let meta: [String: Any]?
+        let memolessMeta: RouteMeta.ThorChainMeta.MemolessMeta?
 
         init(map: Map) throws {
             status = try map.value("status")
@@ -2195,6 +2345,13 @@ extension USwapMultiSwapApi {
             expiresAt = try? map.value("expiresAt", using: USwapMultiSwapApi.millisecondsDateTransform)
             replayed = (try? map.value("replayed")) ?? false
             meta = try? map.value("meta")
+            if let thorchainJson = meta?["thorchain"] as? [String: Any],
+               let memolessJson = thorchainJson["memoless"] as? [String: Any]
+            {
+                memolessMeta = RouteMetaMapping.parseMemolessMeta(json: memolessJson)
+            } else {
+                memolessMeta = nil
+            }
             // Absent means "execute as previewed"; present must parse — a malformed execution that
             // silently became nil would send the preview's stub build.
             if map["execution"].currentValue != nil {
@@ -2216,7 +2373,8 @@ extension USwapMultiSwapApi {
                 replayed: replayed,
                 execution: execution?.execution,
                 expectedSellAmount: expectedSellAmount,
-                meta: meta
+                meta: meta,
+                memolessMeta: memolessMeta
             )
         }
     }
@@ -2369,13 +2527,23 @@ extension USwapMultiSwapApi {
                     approval: try? map.value("approval")
                 )
             case "transfer":
-                let attachmentJson: [String: Any]? = try? map.value("attachment")
+                let rawAttachment = map.JSON["attachment"]
+                let attachment: Attachment?
+                if rawAttachment == nil || rawAttachment is NSNull {
+                    attachment = nil
+                } else if let attachmentJson = rawAttachment as? [String: Any],
+                          let parsed = Attachment(json: attachmentJson)
+                {
+                    attachment = parsed
+                } else {
+                    throw MapError(key: "attachment", currentValue: rawAttachment, reason: "Malformed transfer attachment")
+                }
 
                 self = try .transfer(
                     chain: map.value("chain"),
                     depositAddress: map.value("depositAddress"),
                     amount: try? map.value("amount", using: USwapMultiSwapApi.decimalTransform),
-                    attachment: Attachment(json: attachmentJson),
+                    attachment: attachment,
                     unsignedTx: try? map.value("unsignedTx")
                 )
             case "thorchain_deposit":

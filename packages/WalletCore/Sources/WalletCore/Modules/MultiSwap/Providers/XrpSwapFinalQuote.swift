@@ -6,6 +6,7 @@ class XrpSwapFinalQuote: SwapFinalQuote {
     private let address: String
     private let amount: Decimal
     private let destinationTag: UInt32?
+    private let memo: String?
     private let fee: Decimal?
 
     init(
@@ -13,6 +14,7 @@ class XrpSwapFinalQuote: SwapFinalQuote {
         address: String,
         amount: Decimal,
         destinationTag: UInt32?,
+        memo: String? = nil,
         expectedAmountOut: Decimal,
         recipient: String?,
         slippage: Decimal?,
@@ -27,6 +29,7 @@ class XrpSwapFinalQuote: SwapFinalQuote {
         self.address = address
         self.amount = amount
         self.destinationTag = destinationTag
+        self.memo = memo
         self.fee = fee
 
         super.init(
@@ -42,7 +45,7 @@ class XrpSwapFinalQuote: SwapFinalQuote {
     }
 
     override func buildExecutable(tokenIn: Token) -> ISwapExecutable {
-        XrpExecutable(token: tokenIn, address: address, amount: amount, destinationTag: destinationTag)
+        XrpExecutable(token: tokenIn, address: address, amount: amount, destinationTag: destinationTag, memo: memo)
     }
 
     override func caution(transactionError: Error, baseToken: Token) -> CautionNew? {

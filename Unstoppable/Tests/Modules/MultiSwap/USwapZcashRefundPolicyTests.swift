@@ -15,17 +15,45 @@ struct USwapZcashRefundPolicyTests {
 
     @Test(arguments: [
         "BARTER", "STELLAR_DEX", "CIRCLE", "JUPITER", "LIFI", "ONEINCH", "UNISWAP", "PANCAKESWAP_API",
-        "THORCHAIN", "AXELAR_ITS", "HOUDINI_PRIVATE",
+        "THORCHAIN", "THORCHAIN_MEMOLESS", "AXELAR_ITS", "HOUDINI_PRIVATE",
     ])
     func transparentRefundProviders(id: String) throws {
         let info = try #require(SwapProviderResolver.providerInfo(id: id))
         #expect(!info.acceptsUnifiedZcashRefund)
     }
 
-    @Test(arguments: ["THORCHAIN", "HOUDINI_PRIVATE", "CIRCLE", "BARTER", "PANCAKESWAP_API"])
+    @Test(arguments: ["THORCHAIN", "THORCHAIN_MEMOLESS", "HOUDINI_PRIVATE", "CIRCLE", "BARTER", "PANCAKESWAP_API"])
     func zcashSellNamesNoSourceWithoutUnifiedRefund(id: String) async throws {
         let source = try await USwapCommitRequestBuilder(providerId: id).sourceAddress(token: Self.zec)
         #expect(source == nil)
+    }
+
+    @Test func thorChainMemolessOmitsSourceAddressEvenWithTransparentSourceRule() async throws {
+        let memolessRules = USwapMultiSwapApi.AddressRules(
+            destination: nil,
+            refund: .init(unified: nil, transparent: true, tex: true),
+            source: .init(unified: nil, transparent: true)
+        )
+        let builder = USwapCommitRequestBuilder(
+            providerId: USwapProviderInfo.thorChainMemoless.id,
+            shouldIncludeSourceAddress: { _ in false }
+        )
+
+        let source = try await builder.sourceAddress(token: Self.zec, addressRules: memolessRules)
+        #expect(source == nil)
+        #expect(!USwapCommitRequestBuilder.usesUnifiedZcashRefund(providerId: USwapProviderInfo.thorChainMemoless.id, addressRules: nil))
+        #expect(!USwapCommitRequestBuilder.usesUnifiedZcashRefund(providerId: USwapProviderInfo.thorChainMemoless.id, addressRules: memolessRules))
+
+        let destRule = try #require(
+            DefaultUSwapSubProvider.effectiveZcashDestinationRule(
+                providerId: USwapProviderInfo.thorChainMemoless.id,
+                tokenIn: Self.eth,
+                addressRules: nil
+            )
+        )
+        #expect(!destRule.prefersUnified)
+        #expect(destRule.transparent == true)
+        #expect(destRule.tex == true)
     }
 
     @Test(arguments: ["MAYACHAIN", "NEAR"])

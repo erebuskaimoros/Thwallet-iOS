@@ -19,6 +19,22 @@ final class USwapSolanaFinalQuoteBuilder: USwapFinalQuoteBuilder {
             throw USwapMultiSwapProvider.SwapError.noSolanaAdapter
         }
 
+        if case .thorchainDeposit = input.response.execution {
+            let sourceAddress = solanaKitManager.solanaKit?.address ?? (adapter as? IDepositAdapter)?.receiveAddress.address
+            guard let sourceAddress, !sourceAddress.isEmpty else {
+                throw USwapMultiSwapProvider.SwapError.noSolanaAdapter
+            }
+
+            let rawTransaction = try Self.thorChainDepositTransaction(
+                execution: input.response.execution,
+                tokenIn: input.tokenIn,
+                amountIn: input.amountIn,
+                sourceAddress: sourceAddress
+            )
+
+            return buildRaw(input: input, adapter: adapter, rawTransaction: rawTransaction)
+        }
+
         if let signable = input.response.execution?.primarySignable, signable.kind == "solana",
            let txString = signable.message,
            let rawTransaction = Data(base64Encoded: txString)
@@ -31,6 +47,51 @@ final class USwapSolanaFinalQuoteBuilder: USwapFinalQuoteBuilder {
         }
 
         return try buildTransfer(input: input, adapter: adapter, deposit: deposit)
+    }
+
+    static func thorChainDepositTransaction(
+        execution: USwapMultiSwapApi.Execution?,
+        tokenIn: Token,
+        amountIn: Decimal,
+        sourceAddress: String
+    ) throws -> Data {
+        guard case let .thorchainDeposit(_, inboundAddress, memo, delivery, _, _, _, _) = execution else {
+            throw USwapMultiSwapProvider.SwapError.noTransactionData
+        }
+
+        guard tokenIn.blockchainType == .solana, tokenIn.type.isNative else {
+            throw USwapMultiSwapProvider.SwapError.invalidTransactionData
+        }
+
+        let expectedLamports = try ThorChainSolanaDeposit.exactLamports(from: amountIn, decimals: tokenIn.decimals)
+
+        let rawTransaction: Data
+        if let signable = delivery.unsignedTx {
+            guard signable.kind == "solana",
+                  let txString = signable.message,
+                  let decoded = Data(base64Encoded: txString)
+            else {
+                throw USwapMultiSwapProvider.SwapError.invalidTransactionData
+            }
+            rawTransaction = decoded
+        } else {
+            rawTransaction = try ThorChainSolanaDeposit.buildVaultDepositTransaction(
+                sourceAddress: sourceAddress,
+                inboundAddress: inboundAddress,
+                lamports: expectedLamports,
+                memo: memo
+            )
+        }
+
+        try ThorChainSolanaDeposit.validateVaultDeposit(
+            rawTransaction: rawTransaction,
+            sourceAddress: sourceAddress,
+            inboundAddress: inboundAddress,
+            expectedLamports: expectedLamports,
+            expectedMemo: memo
+        )
+
+        return rawTransaction
     }
 
     // server-built transaction message: estimate and sign as is

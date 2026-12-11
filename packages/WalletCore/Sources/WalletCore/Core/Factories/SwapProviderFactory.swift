@@ -70,7 +70,6 @@ public class SwapProviderFactory {
         "LIZEX": "Lizex",
         "BITANIA": "Bitania",
         "XSWAP": "XSwap",
-        "THORCHAIN_MEMOLESS": "THORChain Memoless",
     ]
 
     // The ordinary swap screen must never offer a retired provider. Not automatic: a registered
@@ -107,6 +106,7 @@ public enum SwapProviderResolver: ISwapProviderResolver {
     private static let entries: [String: Entry] = Dictionary(
         uniqueKeysWithValues: [
             thorChainUSwapEntry(info: .thorChain),
+            thorChainMemolessUSwapEntry(info: .thorChainMemoless),
             thorChainUSwapEntry(info: .maya),
             defaultUSwapEntry(info: .near),
             lifiUSwapEntry(info: .lifi),
@@ -180,6 +180,10 @@ public enum SwapProviderResolver: ISwapProviderResolver {
 
     private static func thorChainUSwapEntry(info: USwapProviderInfo) -> Entry {
         Entry(info: info, makeProvider: { thorChainUSwapProvider(info: info) })
+    }
+
+    private static func thorChainMemolessUSwapEntry(info: USwapProviderInfo) -> Entry {
+        Entry(info: info, makeProvider: { thorChainMemolessUSwapProvider(info: info) })
     }
 
     private static func houdiniPrivateUSwapEntry(info: USwapProviderInfo) -> Entry {
@@ -347,26 +351,74 @@ public enum SwapProviderResolver: ISwapProviderResolver {
         return uSwapProvider(subProvider: subProvider)
     }
 
+    // Scoped strictly to native ZEC sells (`transfer` execution encoding the swap reference in the
+    // last 5 zatoshi digits): ZEC sells cannot use direct THORChain transparent OP_RETURN on iOS,
+    // while non-ZEC chains already route through `THORCHAIN` (`thorchain_deposit`).
+    // `shouldIncludeSourceAddress: { _ in false }` ensures `/v3/preview` sends transparent
+    // `refundAddress` without `sourceAddress` even when `/v3/rate` publishes `addressRules.source`.
+    private static func thorChainMemolessUSwapProvider(info: USwapProviderInfo) -> IMultiSwapProvider {
+        let api = sharedApi
+        let subProvider = DefaultUSwapSubProvider(
+            info: info,
+            api: api,
+            assetRepository: USwapAssetRepository(
+                providerId: info.id,
+                api: api,
+                storage: Core.shared.swapAssetStorage
+            ),
+            commitRequestBuilder: USwapCommitRequestBuilder(
+                providerId: info.id,
+                shouldIncludeSourceAddress: { _ in false }
+            ),
+            tracker: uSwapTracker(api: api),
+            supportsSourceToken: { supportsThorChainMemoless(token: $0) }
+        )
+
+        return uSwapProvider(subProvider: subProvider)
+    }
+
+    static func supportsThorChainMemoless(token: Token) -> Bool {
+        token.blockchainType == .zcash && token.type.isNative
+    }
+
     // A vault deposit needs the swap memo to reach the vault. iOS builders can carry it on:
     // - EVM chains (`evm_contract_call` -> router `depositWithExpiry` calldata)
     // - UTXO chains (`utxo_op_return`: BTC, BCH, ECASH, LTC, DASH, DOGE)
     // - Settlement chains (`cosmos_memo`: THORChain RUNE/TCY/RUJI/Secured Assets, MayaChain CACAO)
+    // - TRON on THORCHAIN (validated server-built `TransferContract` / TRC-20 `TriggerSmartContract`
+    //   carrying the swap memo in `raw_data.data` or router `depositWithExpiry` calldata)
+    // - Native SOL on THORCHAIN (locally built & validated Legacy SystemProgram Transfer + SPL Memo v2)
+    // - Native XRP on THORCHAIN (local `XrpKit.sendXrp` carrying the swap memo in XRPL `Memos`)
     // - Zcash on MAYACHAIN ONLY (via Maya's `delivery.shieldedMemoAddress`); THORChain ZEC sells
     //   require transparent OP_RETURN which ZcashAdapter cannot build, so ZEC sell is excluded for
     //   THORCHAIN (buying ZEC remains supported with transparent/TEX destinations).
-    // XRP, Tron, Solana, TON, Stellar, Monero, Zano, and Near cannot carry a `thorchain_deposit`
-    // memo on iOS builders and are excluded as sell chains so users never hit confirmation errors.
+    // TON, Stellar, Monero, Zano, and Near (plus non-native SOL/XRP tokens) are excluded as sell chains
+    // so users never hit confirmation errors.
     static func supportsThorChainDeposit(token: Token, providerId: String) -> Bool {
         let blockchainType = token.blockchainType
         if blockchainType.isEvm {
             return true
         }
 
+        let normalizedProviderId = providerId.uppercased()
+
         switch blockchainType {
         case .bitcoin, .bitcoinCash, .ecash, .litecoin, .dash, .dogecoin, .thorChain, .mayaChain:
             return true
+        case .tron:
+            guard normalizedProviderId == USwapProviderInfo.thorChain.id else {
+                return false
+            }
+            switch token.type {
+            case .native, .eip20:
+                return true
+            default:
+                return false
+            }
+        case .solana, .xrp:
+            return normalizedProviderId == USwapProviderInfo.thorChain.id && token.type.isNative
         case .zcash:
-            return providerId.uppercased() == USwapProviderInfo.maya.id
+            return normalizedProviderId == USwapProviderInfo.maya.id
         default:
             return false
         }

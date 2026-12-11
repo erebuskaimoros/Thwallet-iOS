@@ -3,6 +3,18 @@ import Testing
 @testable import WalletCore
 
 struct USwapAssetMappingTests {
+    // The server omits "solana" from `supportedChainIds` on THORCHAIN even though `SOL.SOL` is
+    // listed in `tokens[]`; `USwapAssetRepository` indexes `tokens[]` directly so SOL.SOL resolves.
+    @Test func solanaNativeTokenMapsFromTokensList() {
+        let assetMap = USwapAssetRepository.assetMap(
+            tokens: [.init(chain: "SOL", chainId: "solana", address: nil, identifier: "SOL.SOL")],
+            includeAsset: { _ in true }
+        )
+
+        let query = TokenQuery(blockchainType: .solana, tokenType: .native)
+        #expect(assetMap[USwapAssetRepository.catalogKey(tokenQuery: query)] == "SOL.SOL")
+    }
+
     // The server calls the XRP Ledger "ripple"; without the row the chain is dropped silently and
     // the swap never even asks for a quote.
     @Test func rippleChainMapsToNativeXrp() {

@@ -378,6 +378,46 @@ struct SwapExecutableTests {
         #expect(executable is UnsupportedExecutable)
     }
 
+    @Test func xrpQuoteCarriesDestinationTagOrMemo() throws {
+        let token = Self.token(blockchainType: .xrp)
+
+        let transferQuote = XrpSwapFinalQuote(
+            token: token,
+            address: "rUJURXHxYA5L1QmPSMyQYvy8DoCZHC8oqp",
+            amount: 25,
+            destinationTag: 12345,
+            expectedAmountOut: 1,
+            recipient: nil,
+            slippage: nil,
+            fee: Decimal(string: "0.000012")!,
+            transactionError: nil,
+            toAddress: "to"
+        )
+        let transferExecutable = try #require(transferQuote.executable(tokenIn: token) as? XrpExecutable)
+        #expect(transferExecutable.token == token)
+        #expect(transferExecutable.address == "rUJURXHxYA5L1QmPSMyQYvy8DoCZHC8oqp")
+        #expect(transferExecutable.amount == 25)
+        #expect(transferExecutable.destinationTag == 12345)
+        #expect(transferExecutable.memo == nil)
+
+        let depositQuote = XrpSwapFinalQuote(
+            token: token,
+            address: "rUJURXHxYA5L1QmPSMyQYvy8DoCZHC8oqp",
+            amount: 200,
+            destinationTag: nil,
+            memo: "=:BTC.BTC:bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
+            expectedAmountOut: 1,
+            recipient: nil,
+            slippage: nil,
+            fee: Decimal(string: "0.000012")!,
+            transactionError: nil,
+            toAddress: "to"
+        )
+        let depositExecutable = try #require(depositQuote.executable(tokenIn: token) as? XrpExecutable)
+        #expect(depositExecutable.destinationTag == nil)
+        #expect(depositExecutable.memo == "=:BTC.BTC:bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq")
+    }
+
     @Test func baseQuoteReturnsUnsupportedExecutable() {
         let quote = SwapFinalQuote(
             expectedBuyAmount: 1,

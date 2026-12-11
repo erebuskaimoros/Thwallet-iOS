@@ -58,6 +58,23 @@ struct SwapProviderFactoryTests {
         #expect(!(provider is ThorChainMultiSwapProvider))
         #expect(provider.id == "THORCHAIN")
     }
+
+    @Test func thorChainMemolessResolvesToAggregatorUSwapProviderWithTransparentZcashRefund() throws {
+        SwapProviderFactory.register([SwapProviderResolver.self])
+        defer { SwapProviderFactory.reset() }
+
+        let info = try #require(SwapProviderFactory.providerInfo(id: "THORCHAIN_MEMOLESS"))
+        #expect(info.id == "THORCHAIN_MEMOLESS")
+        #expect(info.name == "THORChain Memoless")
+        #expect(info.icon == USwapProviderInfo.thorChain.icon)
+        #expect(!info.acceptsUnifiedZcashRefund)
+        #expect(SwapProviderFactory.providerName(id: "THORCHAIN_MEMOLESS") == "THORChain Memoless")
+
+        let provider = try #require(SwapProviderFactory.provider(id: "THORCHAIN_MEMOLESS"))
+        #expect(provider is USwapMultiSwapProvider)
+        #expect(provider.id == "THORCHAIN_MEMOLESS")
+        #expect(provider.icon == USwapProviderInfo.thorChain.icon)
+    }
 }
 
 private struct StubProvider: IMultiSwapProvider {

@@ -370,7 +370,7 @@ extension DefaultUSwapSubProvider {
         }
 
         let allowsTex: Bool = switch providerId.uppercased() {
-        case USwapProviderInfo.thorChain.id, "THORCHAIN_MEMOLESS", USwapProviderInfo.maya.id:
+        case USwapProviderInfo.thorChain.id, USwapProviderInfo.thorChainMemoless.id, USwapProviderInfo.maya.id:
             true
         default:
             false

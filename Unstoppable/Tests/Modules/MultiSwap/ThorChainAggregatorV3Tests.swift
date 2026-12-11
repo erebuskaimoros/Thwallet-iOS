@@ -9,6 +9,7 @@ import ObjectMapper
 import SwiftUI
 import Testing
 import ThorChainKit
+import ZODLSwiftWalletSDK
 @testable import WalletCore
 
 // Comprehensive coverage for the THORChain Aggregator v3 (`https://api.thorchain.org/v3`) migration:
@@ -291,8 +292,10 @@ struct ThorChainAggregatorV3Tests {
         let eth = Self.token(.ethereum, code: "ETH")
         let doge = Self.token(.dogecoin, code: "DOGE")
 
-        // Native THORCHAIN and HOUDINI_PRIVATE are transparent-only for ZEC output
+        // Native THORCHAIN, THORCHAIN_MEMOLESS, and HOUDINI_PRIVATE are transparent-only for ZEC output
         #expect(!MultiSwapProviderManager.deliversShieldedZcash(providerId: "THORCHAIN", tokenIn: eth))
+        #expect(!MultiSwapProviderManager.deliversShieldedZcash(providerId: "THORCHAIN_MEMOLESS", tokenIn: eth))
+        #expect(!MultiSwapProviderManager.deliversShieldedZcash(providerId: "THORCHAIN_MEMOLESS", tokenIn: Self.token(.zcash, code: "ZEC")))
         #expect(!MultiSwapProviderManager.deliversShieldedZcash(providerId: "HOUDINI_PRIVATE", tokenIn: eth))
         // MAYACHAIN supports unified from EVM but requires transparent when memo rides OP_RETURN (DOGE/BTC)
         #expect(MultiSwapProviderManager.deliversShieldedZcash(providerId: "MAYACHAIN", tokenIn: eth))
@@ -524,12 +527,44 @@ struct ThorChainAggregatorV3Tests {
             #expect(SwapProviderResolver.supportsThorChainDeposit(token: sellToken, providerId: "MAYACHAIN"))
         }
 
+        // TRON (native TRX + TRC-20), native SOL, and native XRP are supported for THORCHAIN sells
+        // (and remain excluded on MAYACHAIN). Non-native SPL and XRP issued assets are refused on both.
+        let trx = Self.token(.tron, code: "TRX")
+        let tronUsdt = Token(
+            coin: Coin(uid: "tether", name: "Tether", code: "USDT"),
+            blockchain: Blockchain(type: .tron, name: "TRON", explorerUrl: nil),
+            type: .eip20(address: "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"),
+            decimals: 6
+        )
+        let sol = Self.token(.solana, code: "SOL")
+        let splUsdc = Token(
+            coin: Coin(uid: "usd-coin", name: "USDC", code: "USDC"),
+            blockchain: Blockchain(type: .solana, name: "Solana", explorerUrl: nil),
+            type: .spl(address: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"),
+            decimals: 6
+        )
+        let xrp = Self.token(.xrp, code: "XRP")
+        let xrpIssued = Token(
+            coin: Coin(uid: "rlusd", name: "RLUSD", code: "RLUSD"),
+            blockchain: Blockchain(type: .xrp, name: "XRP Ledger", explorerUrl: nil),
+            type: .xrpAsset(currency: "RLUSD", issuer: "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"),
+            decimals: 15
+        )
+        for thorOnlySellToken in [trx, tronUsdt, sol, xrp] {
+            #expect(SwapProviderResolver.supportsThorChainDeposit(token: thorOnlySellToken, providerId: "THORCHAIN"))
+            #expect(!SwapProviderResolver.supportsThorChainDeposit(token: thorOnlySellToken, providerId: "MAYACHAIN"))
+        }
+        for unsupportedNonNative in [splUsdc, xrpIssued] {
+            #expect(!SwapProviderResolver.supportsThorChainDeposit(token: unsupportedNonNative, providerId: "THORCHAIN"))
+            #expect(!SwapProviderResolver.supportsThorChainDeposit(token: unsupportedNonNative, providerId: "MAYACHAIN"))
+        }
+
         // ZEC sell uses Maya's shieldedMemoAddress; THORChain requires transparent OP_RETURN which iOS cannot build.
         let zec = Self.token(.zcash, code: "ZEC")
         #expect(!SwapProviderResolver.supportsThorChainDeposit(token: zec, providerId: "THORCHAIN"))
         #expect(SwapProviderResolver.supportsThorChainDeposit(token: zec, providerId: "MAYACHAIN"))
 
-        let unsupportedSellChains: [BlockchainType] = [.xrp, .tron, .solana, .ton, .stellar, .monero, .zano, .near]
+        let unsupportedSellChains: [BlockchainType] = [.ton, .stellar, .monero, .zano, .near]
         for chain in unsupportedSellChains {
             let sellToken = Self.token(chain, code: chain.uid.uppercased())
             #expect(!SwapProviderResolver.supportsThorChainDeposit(token: sellToken, providerId: "THORCHAIN"))
@@ -971,16 +1006,478 @@ struct ThorChainAggregatorV3Tests {
         #expect(!sub.supports(tokenIn: bnb, tokenOut: eth))
         #expect(!sub.supports(tokenIn: arb, tokenOut: arb))
     }
+
+    @Test func supportsThorChainMemolessAllowsOnlyNativeZecSells() {
+        let zec = Self.token(.zcash, code: "ZEC")
+        let nonNativeZec = Token(
+            coin: Coin(uid: "zcash-token", name: "ZEC Token", code: "ZEC"),
+            blockchain: Blockchain(type: .zcash, name: "Zcash", explorerUrl: nil),
+            type: .unsupported(type: "custom", reference: "custom"),
+            decimals: 8
+        )
+
+        #expect(SwapProviderResolver.supportsThorChainMemoless(token: zec))
+        #expect(!SwapProviderResolver.supportsThorChainMemoless(token: nonNativeZec))
+
+        let disallowedChains: [BlockchainType] = [
+            .bitcoin, .ethereum, .arbitrumOne, .base, .binanceSmartChain,
+            .solana, .xrp, .tron, .thorChain, .mayaChain, .dogecoin, .litecoin, .near,
+        ]
+        for chain in disallowedChains {
+            let sellToken = Self.token(chain, code: chain.uid.uppercased())
+            #expect(!SwapProviderResolver.supportsThorChainMemoless(token: sellToken))
+        }
+    }
+
+    @Test func rateBatcherIncludesThorChainMemolessOnlyOnZecSells() {
+        let api = USwapMultiSwapApi(baseURL: URL(string: "https://api.thorchain.org/v3")!, apiKey: nil, networkManager: NetworkManager())
+        let zec = Self.token(.zcash, code: "ZEC")
+        let btc = Self.token(.bitcoin, code: "BTC")
+        let eth = Self.token(.ethereum, code: "ETH")
+        let assets: [String: String] = [
+            zec.tokenQuery.id.lowercased(): "ZEC.ZEC",
+            btc.tokenQuery.id.lowercased(): "BTC.BTC",
+            eth.tokenQuery.id.lowercased(): "ETH.ETH",
+        ]
+
+        let pThor = USwapMultiSwapProvider(
+            subProvider: StaticAssetDefaultSubProvider(
+                info: .thorChain,
+                api: api,
+                assets: assets,
+                supportsSourceToken: { SwapProviderResolver.supportsThorChainDeposit(token: $0, providerId: USwapProviderInfo.thorChain.id) }
+            ),
+            rateQuoteFactory: USwapRateQuoteFactory(builders: []),
+            finalQuoteFactory: USwapFinalQuoteFactory(builders: [])
+        )
+        let pMemoless = USwapMultiSwapProvider(
+            subProvider: StaticAssetDefaultSubProvider(
+                info: .thorChainMemoless,
+                api: api,
+                assets: assets,
+                supportsSourceToken: { SwapProviderResolver.supportsThorChainMemoless(token: $0) }
+            ),
+            rateQuoteFactory: USwapRateQuoteFactory(builders: []),
+            finalQuoteFactory: USwapFinalQuoteFactory(builders: [])
+        )
+        let pMaya = USwapMultiSwapProvider(
+            subProvider: StaticAssetDefaultSubProvider(
+                info: .maya,
+                api: api,
+                assets: assets,
+                supportsSourceToken: { SwapProviderResolver.supportsThorChainDeposit(token: $0, providerId: USwapProviderInfo.maya.id) }
+            ),
+            rateQuoteFactory: USwapRateQuoteFactory(builders: []),
+            finalQuoteFactory: USwapFinalQuoteFactory(builders: [])
+        )
+        let pNear = USwapMultiSwapProvider(
+            subProvider: StaticAssetDefaultSubProvider(info: .near, api: api, assets: assets),
+            rateQuoteFactory: USwapRateQuoteFactory(builders: []),
+            finalQuoteFactory: USwapFinalQuoteFactory(builders: [])
+        )
+        let pHoudini = USwapMultiSwapProvider(
+            subProvider: StaticAssetDefaultSubProvider(info: .houdiniPrivate, api: api, assets: assets),
+            rateQuoteFactory: USwapRateQuoteFactory(builders: []),
+            finalQuoteFactory: USwapFinalQuoteFactory(builders: [])
+        )
+
+        let allProviders: [IMultiSwapProvider] = [pThor, pMemoless, pMaya, pNear, pHoudini]
+
+        // ZEC sell: THORCHAIN_MEMOLESS batches alongside MAYACHAIN, NEAR, HOUDINI_PRIVATE; THORCHAIN excluded
+        let zecSellValid = allProviders.filter { $0.supports(tokenIn: zec, tokenOut: btc) }
+        let zecPartition = USwapRateBatcher.partition(providers: zecSellValid, tokenIn: zec, tokenOut: btc)
+        #expect(zecPartition.standalone.isEmpty)
+        #expect(zecPartition.batches.count == 1)
+        #expect(zecPartition.batches[0].key == USwapBatchRateKey(sellAsset: "ZEC.ZEC", buyAsset: "BTC.BTC", chainId: "zcash"))
+        #expect(zecPartition.batches[0].providers.map(\.id) == ["THORCHAIN_MEMOLESS", "MAYACHAIN", "NEAR", "HOUDINI_PRIVATE"])
+
+        // Non-ZEC sells (BTC -> ETH and ETH -> ZEC): THORCHAIN_MEMOLESS excluded; THORCHAIN handles them without duplication
+        for (sell, buy) in [(btc, eth), (eth, zec)] {
+            #expect(!pMemoless.supports(tokenIn: sell, tokenOut: buy))
+            #expect(pMemoless.batchRateKey(tokenIn: sell, tokenOut: buy) == nil)
+            let valid = allProviders.filter { $0.supports(tokenIn: sell, tokenOut: buy) }
+            let partition = USwapRateBatcher.partition(providers: valid, tokenIn: sell, tokenOut: buy)
+            #expect(partition.batches.count == 1)
+            #expect(!partition.batches[0].providers.map(\.id).contains("THORCHAIN_MEMOLESS"))
+            #expect(partition.batches[0].providers.map(\.id).contains("THORCHAIN"))
+        }
+    }
+
+    @Test func memolessMetaDecodesOnRatePreviewAndCommitAndMergesIntoSwapResponse() throws {
+        let previewJson = """
+        {
+          "expectedBuyAmount": "0.00245",
+          "minBuyAmount": "0.0024",
+          "sellAmount": "4.999",
+          "buyAsset": "BTC.BTC",
+          "providers": ["THORCHAIN_MEMOLESS"],
+          "previewToken": "tok-memoless-1",
+          "stubDepositAddress": "t1StubVaultAddress11111111111111111",
+          "addressRules": {
+            "refund": { "transparent": true, "tex": true },
+            "source": { "transparent": true }
+          },
+          "meta": {
+            "thorchain": {
+              "slippageBps": 25,
+              "totalBps": 35,
+              "memoless": {
+                "requestedAmount": "5",
+                "quotedAmount": "4.999",
+                "maxReduction": "0.001"
+              }
+            }
+          }
+        }
+        """
+
+        let rateQuote = try USwapMultiSwapApi.RateQuoteResponse(JSONString: previewJson).quote
+        #expect(rateQuote.meta?.thorchain?.memoless == .init(
+            requestedAmount: 5,
+            quotedAmount: Decimal(string: "4.999"),
+            maxReduction: Decimal(string: "0.001")
+        ))
+
+        let preview = try USwapMultiSwapApi.SwapResponseMapping(JSONString: previewJson).response
+        #expect(preview.execution == nil)
+        #expect(preview.stubDepositAddress == "t1StubVaultAddress11111111111111111")
+        #expect(preview.meta?.thorchain?.memoless?.quotedAmount == Decimal(string: "4.999"))
+
+        let commitJson = """
+        {
+          "status": "ok",
+          "uuid": "memoless-order-1",
+          "sellAmount": "4.99912345",
+          "expectedBuyAmount": "0.00245",
+          "minBuyAmount": "0.0024",
+          "execution": {
+            "method": "transfer",
+            "chain": "ZEC",
+            "depositAddress": "t1RealVaultAddress22222222222222222",
+            "amount": "4.99912345",
+            "asset": "ZEC.ZEC"
+          },
+          "meta": {
+            "thorchain": {
+              "memoless": {
+                "reference": "12345",
+                "registrationHash": "REGHASH0123456789"
+              }
+            }
+          }
+        }
+        """
+
+        let commit = try USwapMultiSwapApi.CommitResponseMapping(JSONString: commitJson).response
+        #expect(commit.uuid == "memoless-order-1")
+        #expect(commit.memolessMeta == .init(reference: "12345", registrationHash: "REGHASH0123456789"))
+        if case let .transfer(chain, depositAddress, amount, attachment, _) = commit.execution {
+            #expect(chain == "ZEC")
+            #expect(depositAddress == "t1RealVaultAddress22222222222222222")
+            #expect(amount == Decimal(string: "4.99912345"))
+            #expect(attachment == nil)
+        } else {
+            Issue.record("Expected transfer execution for THORCHAIN_MEMOLESS commit")
+        }
+
+        let merged = preview.merging(commit: commit)
+        #expect(merged.stubDepositAddress == nil)
+        #expect(merged.previewToken == nil)
+        #expect(merged.meta?.thorchain?.memoless == .init(
+            requestedAmount: 5,
+            quotedAmount: Decimal(string: "4.999"),
+            maxReduction: Decimal(string: "0.001"),
+            reference: "12345",
+            registrationHash: "REGHASH0123456789"
+        ))
+    }
+
+    @Test func decimalTransformPreservesExactPrecisionAndRejectsMalformedOrBooleanInputs() {
+        #expect(USwapMultiSwapApi.decimalTransform.transformFromJSON("4.99912345") == Decimal(string: "4.99912345"))
+        #expect(USwapMultiSwapApi.decimalTransform.transformFromJSON("0.00200001") == Decimal(string: "0.00200001"))
+        #expect(USwapMultiSwapApi.decimalTransform.transformFromJSON("20999999.99999999") == Decimal(string: "20999999.99999999"))
+        #expect(USwapMultiSwapApi.decimalTransform.transformFromJSON("1e-8") == Decimal(string: "0.00000001"))
+        #expect(USwapMultiSwapApi.decimalTransform.transformFromJSON(NSNumber(value: 5)) == 5)
+
+        let invalidInputs: [Any] = [
+            "",
+            "   ",
+            "4.99912345abc",
+            "4.999.12345",
+            "4,999",
+            "1.",
+            "NaN",
+            "-inf",
+            NSNumber(value: true),
+            NSNumber(value: false),
+        ]
+        for invalid in invalidInputs {
+            #expect(USwapMultiSwapApi.decimalTransform.transformFromJSON(invalid) == nil)
+        }
+    }
+
+    @Test func zcashExactZatoshiConversionPreservesEightDecimalsAndRejectsSubZatoshi() throws {
+        let exactCases: [(String, Int64)] = [
+            ("4.99912345", 499_912_345),
+            ("4.999123450", 499_912_345),
+            ("5.000000000", 500_000_000),
+            ("0.00200001", 200_001),
+            ("0.00000001", 1),
+            ("5", 500_000_000),
+            ("20999999.99999999", 2_099_999_999_999_999),
+            ("21000000", 2_100_000_000_000_000),
+        ]
+        for (raw, expectedZatoshi) in exactCases {
+            let decimal = try #require(Decimal(string: raw))
+            #expect(ZcashSendService.exactZatoshi(from: decimal) == expectedZatoshi)
+            #expect(ZcashAdapter.exactZatoshi(from: decimal) == expectedZatoshi)
+            #expect(try USwapZcashFinalQuoteBuilder.transferZatoshi(amountIn: decimal, isStub: false).amount == expectedZatoshi)
+        }
+
+        // POSIX payment URI formatting preserves MayaChain 0-value memo output and exact 1e-8 decimals without scientific notation
+        #expect(ZcashSendService.paymentURIAmountString(0) == "0")
+        #expect(ZcashSendService.paymentURIAmountString(try #require(Decimal(string: "0.00000001"))) == "0.00000001")
+        #expect(ZcashSendService.paymentURIAmountString(try #require(Decimal(string: "5.000000000"))) == "5")
+        #expect(ZcashSendService.paymentURIAmountString(try #require(Decimal(string: "4.99912345"))) == "4.99912345")
+
+        let invalidValues: [Decimal] = [
+            try #require(Decimal(string: "4.999123451")),
+            try #require(Decimal(string: "0.000000001")),
+            0,
+            -1,
+            try #require(Decimal(string: "21000000.00000001")),
+            Decimal.nan,
+        ]
+        for invalid in invalidValues {
+            #expect(ZcashSendService.exactZatoshi(from: invalid) == nil)
+            #expect(throws: USwapMultiSwapProvider.SwapError.invalidTransactionData) {
+                _ = try USwapZcashFinalQuoteBuilder.transferZatoshi(amountIn: invalid, isStub: false)
+            }
+        }
+    }
+
+    @Test func thorChainMemolessCommitEnforcesExactAmountNoAttachmentAndPersistsCommittedAmount() async throws {
+        let zec = Self.token(.zcash, code: "ZEC")
+        let btc = Self.token(.bitcoin, code: "BTC")
+        let exactAmount = try #require(Decimal(string: "4.99912345"))
+
+        // Happy path: preview uses stub only for fee estimate; commit sends exact 4.99912345 (499_912_345 zatoshi)
+        let capturingBuilder = CapturingFinalQuoteBuilder()
+        let okProvider = USwapMultiSwapProvider(
+            subProvider: MemolessCommitStubSubProvider(
+                commitExecution: .transfer(
+                    chain: "ZEC",
+                    depositAddress: "t1RealVaultAddress22222222222222222",
+                    amount: exactAmount,
+                    attachment: nil,
+                    unsignedTx: nil
+                ),
+                commitSellAmount: exactAmount
+            ),
+            rateQuoteFactory: USwapRateQuoteFactory(builders: []),
+            finalQuoteFactory: USwapFinalQuoteFactory(builders: [capturingBuilder])
+        )
+        let previewQuote = try await okProvider.confirmationQuote(
+            multiSwapQuote: MultiSwapQuote(expectedBuyAmount: Decimal(string: "0.00245")!),
+            tokenIn: zec,
+            tokenOut: btc,
+            amountIn: 5,
+            slippage: 1,
+            recipient: nil,
+            transactionSettings: nil
+        )
+        #expect(previewQuote.depositAddress == nil)
+        #expect(capturingBuilder.lastDeposit?.isStub == true)
+        #expect(capturingBuilder.lastDeposit?.address == "t1StubVaultAddress11111111111111111")
+
+        let commitment = try await okProvider.commit(finalQuote: previewQuote)
+        #expect(capturingBuilder.lastDeposit?.isStub == false)
+        #expect(capturingBuilder.lastDeposit?.address == "t1RealVaultAddress22222222222222222")
+        #expect(capturingBuilder.lastAmountIn == exactAmount)
+        #expect(ZcashSendService.exactZatoshi(from: try #require(capturingBuilder.lastAmountIn)) == 499_912_345)
+        #expect(commitment.amountIn == exactAmount)
+        #expect(commitment.quote.depositAddress == "t1RealVaultAddress22222222222222222")
+        #expect(commitment.quote.depositMemo == nil)
+
+        // Missing execution.amount MUST be rejected even when commit.sellAmount is present (no fallback!)
+        let missingAmountCases: [USwapMultiSwapApi.Execution] = [
+            .transfer(chain: "ZEC", depositAddress: "t1RealVaultAddress22222222222222222", amount: nil, attachment: nil, unsignedTx: nil),
+            // Exceeds user-authorized amountIn (5.00000001 > 5)
+            .transfer(chain: "ZEC", depositAddress: "t1RealVaultAddress22222222222222222", amount: Decimal(string: "5.00000001")!, attachment: nil, unsignedTx: nil),
+            // Non-positive
+            .transfer(chain: "ZEC", depositAddress: "t1RealVaultAddress22222222222222222", amount: 0, attachment: nil, unsignedTx: nil),
+            .transfer(chain: "ZEC", depositAddress: "t1RealVaultAddress22222222222222222", amount: -1, attachment: nil, unsignedTx: nil),
+            // Sub-zatoshi precision (> 8 fractional digits) that would silently round
+            .transfer(chain: "ZEC", depositAddress: "t1RealVaultAddress22222222222222222", amount: Decimal(string: "4.999123451")!, attachment: nil, unsignedTx: nil),
+            // Non-nil attachments of any kind MUST be rejected
+            .transfer(chain: "ZEC", depositAddress: "t1RealVaultAddress22222222222222222", amount: exactAmount, attachment: .text("memo"), unsignedTx: nil),
+            .transfer(chain: "ZEC", depositAddress: "t1RealVaultAddress22222222222222222", amount: exactAmount, attachment: .destinationTag("12345"), unsignedTx: nil),
+            .transfer(chain: "ZEC", depositAddress: "t1RealVaultAddress22222222222222222", amount: exactAmount, attachment: .unknown(type: "custom", value: "x"), unsignedTx: nil),
+            // Empty or whitespace-only depositAddress MUST be rejected
+            .transfer(chain: "ZEC", depositAddress: "", amount: exactAmount, attachment: nil, unsignedTx: nil),
+            .transfer(chain: "ZEC", depositAddress: "   ", amount: exactAmount, attachment: nil, unsignedTx: nil),
+            // Mismatched execution chain
+            .transfer(chain: "BTC", depositAddress: "t1RealVaultAddress22222222222222222", amount: exactAmount, attachment: nil, unsignedTx: nil),
+        ]
+
+        for badExecution in missingAmountCases {
+            let badProvider = USwapMultiSwapProvider(
+                subProvider: MemolessCommitStubSubProvider(commitExecution: badExecution, commitSellAmount: exactAmount),
+                rateQuoteFactory: USwapRateQuoteFactory(builders: []),
+                finalQuoteFactory: USwapFinalQuoteFactory(builders: [CapturingFinalQuoteBuilder()])
+            )
+            let badPreview = try await badProvider.confirmationQuote(
+                multiSwapQuote: MultiSwapQuote(expectedBuyAmount: Decimal(string: "0.00245")!),
+                tokenIn: zec,
+                tokenOut: btc,
+                amountIn: 5,
+                slippage: 1,
+                recipient: nil,
+                transactionSettings: nil
+            )
+            await #expect(throws: USwapMultiSwapProvider.SwapError.invalidTransactionData) {
+                _ = try await badProvider.commit(finalQuote: badPreview)
+            }
+        }
+
+        // Any pre-commit execution on THORCHAIN_MEMOLESS preview (even `.transfer`) MUST be rejected
+        // so preview stays stub-only and commit can never fall back to previewed unreferenced amountIn
+        let disallowedPreviewExecutions: [USwapMultiSwapApi.Execution] = [
+            .transfer(chain: "ZEC", depositAddress: "t1RealVaultAddress22222222222222222", amount: exactAmount, attachment: nil, unsignedTx: nil),
+            .signedTransaction(chain: "ZEC", transactions: [], approval: nil),
+            .thorchainDeposit(
+                chain: "ZEC",
+                inboundAddress: "t1RealVaultAddress22222222222222222",
+                memo: "=:BTC.BTC:bc1qdest",
+                delivery: .init(kind: "utxo_op_return", router: nil, approval: nil, shieldedMemoAddress: nil, unsignedTx: nil)
+            ),
+        ]
+        for previewExec in disallowedPreviewExecutions {
+            let badPreviewProvider = USwapMultiSwapProvider(
+                subProvider: MemolessCommitStubSubProvider(
+                    previewExecution: previewExec,
+                    commitExecution: nil,
+                    commitSellAmount: exactAmount
+                ),
+                rateQuoteFactory: USwapRateQuoteFactory(builders: []),
+                finalQuoteFactory: USwapFinalQuoteFactory(builders: [RejectingFinalQuoteBuilder()])
+            )
+            await #expect(throws: USwapMultiSwapProvider.SwapError.invalidTransactionData) {
+                _ = try await badPreviewProvider.confirmationQuote(
+                    multiSwapQuote: MultiSwapQuote(expectedBuyAmount: Decimal(string: "0.00245")!),
+                    tokenIn: zec,
+                    tokenOut: btc,
+                    amountIn: 5,
+                    slippage: 1,
+                    recipient: nil,
+                    transactionSettings: nil
+                )
+            }
+        }
+
+        // Missing execution at commit MUST refuse rather than sending to stubDepositAddress
+        let noExecProvider = USwapMultiSwapProvider(
+            subProvider: MemolessCommitStubSubProvider(commitExecution: nil, commitSellAmount: exactAmount),
+            rateQuoteFactory: USwapRateQuoteFactory(builders: []),
+            finalQuoteFactory: USwapFinalQuoteFactory(builders: [CapturingFinalQuoteBuilder()])
+        )
+        let noExecPreview = try await noExecProvider.confirmationQuote(
+            multiSwapQuote: MultiSwapQuote(expectedBuyAmount: Decimal(string: "0.00245")!),
+            tokenIn: zec,
+            tokenOut: btc,
+            amountIn: 5,
+            slippage: 1,
+            recipient: nil,
+            transactionSettings: nil
+        )
+        await #expect(throws: USwapMultiSwapProvider.SwapError.noTransactionData) {
+            _ = try await noExecProvider.commit(finalQuote: noExecPreview)
+        }
+
+        // Malformed non-null `attachment` on transfer commit JSON MUST fail decoding (never silently become nil)
+        let malformedAttachmentPayloads = [
+            """
+            {
+              "status": "ok",
+              "uuid": "memoless-bad-attach-1",
+              "execution": {
+                "method": "transfer",
+                "chain": "ZEC",
+                "depositAddress": "t1RealVaultAddress22222222222222222",
+                "amount": "4.99912345",
+                "attachment": "raw"
+              }
+            }
+            """,
+            """
+            {
+              "status": "ok",
+              "uuid": "memoless-bad-attach-2",
+              "execution": {
+                "method": "transfer",
+                "chain": "ZEC",
+                "depositAddress": "t1RealVaultAddress22222222222222222",
+                "amount": "4.99912345",
+                "attachment": {}
+              }
+            }
+            """,
+        ]
+        for payload in malformedAttachmentPayloads {
+            #expect(throws: (any Error).self) {
+                _ = try USwapMultiSwapApi.CommitResponseMapping(JSONString: payload)
+            }
+        }
+    }
+
+    @Test func thorChainMemolessSwapLegsResolveZecAndThorChainExplorerUrls() {
+        #expect(SwapLegsBuilder.defaultChainExplorerUrl(chainId: "zcash", hash: "zecTx123") == "https://blockchair.com/zcash/transaction/zecTx123")
+        #expect(SwapLegsBuilder.defaultChainExplorerUrl(chainId: "thorchain-1", hash: "thorTx456") == "https://thorchain.net/tx/thorTx456")
+
+        let swap = Swap(
+            uid: "memoless-swap",
+            txHash: "zecTx123",
+            trackingHandle: nil,
+            accountId: "account",
+            providerId: USwapProviderInfo.thorChainMemoless.id,
+            status: .completed,
+            tokenIn: Self.token(.zcash, code: "ZEC"),
+            tokenOut: Self.token(.bitcoin, code: "BTC"),
+            amountIn: Decimal(string: "4.99912345")!,
+            amountOut: Decimal(string: "0.00245")!,
+            recipient: nil,
+            toAddress: "bc1qdest",
+            depositAddress: "t1RealVaultAddress22222222222222222",
+            providerSwapId: "memoless-order-1",
+            sourceAddress: nil,
+            refundAddress: "t1RefundAddress11111111111111111111",
+            date: Date(),
+            fromAsset: "ZEC.ZEC",
+            toAsset: "BTC.BTC",
+            legs: [
+                Swap.Leg(status: .completed, type: USwapMultiSwapProvider.legTypeNativeSend, chainId: "zcash", txHash: "zecTx123", fromAsset: "ZEC.ZEC", toAsset: "ZEC.ZEC"),
+                Swap.Leg(status: .completed, type: USwapMultiSwapProvider.legTypeSwap, chainId: "thorchain-1", txHash: "thorTx456", fromAsset: "ZEC.ZEC", toAsset: "BTC.BTC"),
+                Swap.Leg(status: .completed, type: USwapMultiSwapProvider.legTypeNativeSend, chainId: "bitcoin", txHash: "btcTx789", fromAsset: "BTC.BTC", toAsset: "BTC.BTC"),
+            ]
+        )
+
+        let legs = SwapLegsBuilder().legs(swap: swap)
+        #expect(legs.map(\.url) == [
+            "https://blockchair.com/zcash/transaction/zecTx123",
+            "https://thorchain.net/tx/thorTx456",
+            "https://blockchair.com/bitcoin/transaction/btcTx789",
+        ])
+    }
 }
 
-// Serialized SwapProviderFactory checks for active 13-provider catalog and retired Unstoppable names.
+// Serialized SwapProviderFactory checks for active 14-provider catalog and retired Unstoppable names.
 extension SwapProviderFactoryTests {
     @Test func activeCatalogMatchesThorChainAggregatorV3AndRetiresRemovedProviders() {
         SwapProviderFactory.register([SwapProviderResolver.self])
         defer { SwapProviderFactory.reset() }
 
         let activeIds = [
-            "THORCHAIN", "MAYACHAIN", "NEAR", "LIFI", "CIRCLE", "JUPITER", "ONEINCH",
+            "THORCHAIN", "THORCHAIN_MEMOLESS", "MAYACHAIN", "NEAR", "LIFI", "CIRCLE", "JUPITER", "ONEINCH",
             "BARTER", "UNISWAP", "PANCAKESWAP_API", "STELLAR_DEX", "AXELAR_ITS", "HOUDINI_PRIVATE",
         ]
         for id in activeIds {
@@ -990,7 +1487,7 @@ extension SwapProviderFactoryTests {
         let removedIds = [
             "NEAR_CONFIDENTIAL", "QUICKEX", "LETSEXCHANGE", "STEALTHEX", "SWAPUZ", "EXOLIX",
             "CCE", "SOROSWAP", "AQUARIUS", "STELLARBROKER", "PEGASUS", "LIZEX", "BITANIA",
-            "XSWAP", "THORCHAIN_MEMOLESS",
+            "XSWAP",
         ]
         for id in removedIds {
             #expect(SwapProviderResolver.providerInfo(id: id) == nil)
@@ -1012,11 +1509,13 @@ extension ThorChainAggregatorV3Tests {
 
     private final class CapturingFinalQuoteBuilder: USwapFinalQuoteBuilder {
         var lastAmountIn: Decimal?
+        var lastDeposit: USwapFinalQuoteFactory.Input.Deposit?
 
         func supports(input _: USwapFinalQuoteFactory.Input) -> Bool { true }
 
         func build(input: USwapFinalQuoteFactory.Input) async throws -> SwapFinalQuote {
             lastAmountIn = input.amountIn
+            lastDeposit = input.deposit
             return SwapFinalQuote(
                 expectedBuyAmount: input.response.expectedBuyAmount,
                 slippage: input.slippage,
@@ -1026,6 +1525,54 @@ extension ThorChainAggregatorV3Tests {
                 providerSwapId: input.providerSwapId
             )
         }
+    }
+
+    private struct MemolessCommitStubSubProvider: USwapSubProvider {
+        var previewExecution: USwapMultiSwapApi.Execution? = nil
+        let commitExecution: USwapMultiSwapApi.Execution?
+        let commitSellAmount: Decimal?
+
+        var info: USwapProviderInfo { .thorChainMemoless }
+        var syncPublisher: AnyPublisher<Void, Never>? { nil }
+        func slippageSupported(tokenIn _: Token, tokenOut _: Token) -> Bool { true }
+        func supports(tokenIn _: Token, tokenOut _: Token) -> Bool { true }
+        func rate(input _: USwapRateInput) async throws -> USwapRateResult { throw USwapMultiSwapProvider.SwapError.noRoutes }
+
+        func preview(input _: USwapPreviewInput) async throws -> USwapPreviewResult {
+            let response = USwapMultiSwapApi.SwapResponse(
+                expectedBuyAmount: Decimal(string: "0.00245")!,
+                minBuyAmount: Decimal(string: "0.0024")!,
+                buyAsset: "BTC.BTC",
+                estimatedTime: 60,
+                execution: previewExecution,
+                uuid: nil,
+                approvalSpender: nil,
+                previewToken: "memoless-preview-token",
+                stubDepositAddress: "t1StubVaultAddress11111111111111111"
+            )
+            return USwapPreviewResult(
+                response: response,
+                refundAddress: "t1RefundAddress11111111111111111111",
+                destinationAddress: "bc1qdest"
+            )
+        }
+
+        func commit(previewToken _: String) async throws -> USwapMultiSwapApi.CommitResponse {
+            USwapMultiSwapApi.CommitResponse(
+                status: "ok",
+                uuid: "memoless-committed-uuid",
+                sellAmount: commitSellAmount,
+                expectedBuyAmount: Decimal(string: "0.00245")!,
+                minBuyAmount: Decimal(string: "0.0024")!,
+                expiresAt: nil,
+                replayed: false,
+                execution: commitExecution
+            )
+        }
+
+        func reportSigned(uuid _: String, inboundTxHash _: String) async throws {}
+        func validateTrustedProvider(tokenIn _: Token, amountIn _: Decimal) async throws -> Bool? { nil }
+        func track(swap: Swap) async throws -> Swap { swap }
     }
 
     private struct TransferCommitStubSubProvider: USwapSubProvider {
@@ -1153,14 +1700,20 @@ extension ThorChainAggregatorV3Tests {
     private final class StaticAssetDefaultSubProvider: DefaultUSwapSubProvider {
         private let assets: [String: String]
 
-        init(info: USwapProviderInfo, api: USwapMultiSwapApi, assets: [String: String]) {
+        init(
+            info: USwapProviderInfo,
+            api: USwapMultiSwapApi,
+            assets: [String: String],
+            supportsSourceToken: @escaping (Token) -> Bool = { _ in true }
+        ) {
             self.assets = assets
             super.init(
                 info: info,
                 api: api,
                 assetRepository: nil,
                 commitRequestBuilder: USwapCommitRequestBuilder(providerId: info.id),
-                tracker: USwapTracker(api: api, shouldSimulateFailure: { false })
+                tracker: USwapTracker(api: api, shouldSimulateFailure: { false }),
+                supportsSourceToken: supportsSourceToken
             )
         }
 
