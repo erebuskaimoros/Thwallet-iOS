@@ -10,7 +10,7 @@ struct MemoRidesOpReturnTests {
         #expect(blockchainType.memoRidesOpReturn)
     }
 
-    @Test(arguments: [BlockchainType.ethereum, .arbitrumOne, .base, .mayaChain, .thorChain, .zcash, .near, .solana, .tron, .ton, .stellar, .xrp, .monero, .zano])
+    @Test(arguments: [BlockchainType.ethereum, .arbitrumOne, .base, .mayaChain, .thorChain, .cosmos, .zcash, .near, .solana, .tron, .ton, .stellar, .xrp, .monero, .zano])
     func memoCapableChainsDoNot(blockchainType: BlockchainType) {
         #expect(!blockchainType.memoRidesOpReturn)
     }

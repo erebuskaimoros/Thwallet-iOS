@@ -35,6 +35,7 @@ extension BlockchainType {
         .tron,
         .thorChain,
         .mayaChain,
+        .cosmos,
         .ton,
         .stellar,
         .xrp,
@@ -75,6 +76,7 @@ extension BlockchainType {
             .tron,
             .thorChain,
             .mayaChain,
+            .cosmos,
             .base,
             .polygon,
             .arbitrumOne,
@@ -193,6 +195,8 @@ extension BlockchainType {
             return self == .thorChain
         case .mayaChainAddress:
             return self == .mayaChain
+        case .cosmosAddress:
+            return self == .cosmos
         case let .btcAddress(_, blockchainType, _):
             return self == blockchainType
         case .moneroWatchAccount:
@@ -284,6 +288,7 @@ extension BlockchainType {
         case .near: return "NEAR, NEP-141 tokens"
         case .thorChain: return "RUNE, THORChain assets"
         case .mayaChain: return "CACAO"
+        case .cosmos: return "ATOM"
         case .solana: return "SOL, SPL tokens"
         default: return ""
         }
@@ -379,7 +384,7 @@ extension BlockchainType {
         case .monero: return 120
         case .zano: return 60
         case .binanceSmartChain, .arbitrumOne, .arc, .near: return 1
-        case .thorChain, .mayaChain: return nil
+        case .thorChain, .mayaChain, .cosmos: return nil
         case .xrp: return 4
         case .solana, .unsupported: return nil
         }

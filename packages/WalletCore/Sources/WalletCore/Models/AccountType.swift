@@ -21,6 +21,7 @@ public enum AccountType: Identifiable {
     case nearAddress(address: String)
     case thorChainAddress(address: String)
     case mayaChainAddress(address: String)
+    case cosmosAddress(address: String)
     case hdExtendedKey(key: HDExtendedKey)
     case btcAddress(address: String, blockchainType: BlockchainType, tokenType: TokenType)
     case moneroWatchAccount(address: String, viewKey: String)
@@ -81,6 +82,8 @@ public enum AccountType: Identifiable {
         case let .thorChainAddress(address):
             privateData = address.hs.data
         case let .mayaChainAddress(address):
+            privateData = address.hs.data
+        case let .cosmosAddress(address):
             privateData = address.hs.data
         case let .hdExtendedKey(key):
             privateData = key.serialized
@@ -147,6 +150,7 @@ public enum AccountType: Identifiable {
             case (.tron, .native), (.tron, .eip20): return true
             case (.thorChain, .native), (.thorChain, .thorChainAsset): return true
             case (.mayaChain, .native): return true
+            case (.cosmos, .native): return true
             case (.ton, .native), (.ton, .jetton): return true
             case (.stellar, .native), (.stellar, .stellar): return true
             case (.solana, .native), (.solana, .spl): return true
@@ -232,6 +236,11 @@ public enum AccountType: Identifiable {
             case (.mayaChain, .native): return true
             default: return false
             }
+        case .cosmosAddress:
+            switch (token.blockchainType, token.type) {
+            case (.cosmos, .native): return true
+            default: return false
+            }
         case let .btcAddress(_, blockchainType, tokenType):
             return token.blockchainType == blockchainType && token.type == tokenType
         case .moneroWatchAccount:
@@ -286,6 +295,8 @@ public enum AccountType: Identifiable {
             return "THORChain Address"
         case .mayaChainAddress:
             return "Maya Address"
+        case .cosmosAddress:
+            return "Cosmos Address"
         case let .hdExtendedKey(key):
             switch key {
             case .private:
@@ -341,6 +352,8 @@ public enum AccountType: Identifiable {
             return "thorchain_address"
         case .mayaChainAddress:
             return "mayachain_address"
+        case .cosmosAddress:
+            return "cosmos_address"
         case let .hdExtendedKey(key):
             switch key {
             case .private:
@@ -386,6 +399,8 @@ public enum AccountType: Identifiable {
             return address
         case let .mayaChainAddress(address):
             return address
+        case let .cosmosAddress(address):
+            return address
         case let .hdExtendedKey(key):
             switch key {
             case .private: return nil
@@ -421,6 +436,7 @@ public enum AccountType: Identifiable {
         case .nearAddress: return "NEAR"
         case .thorChainAddress: return "THORChain"
         case .mayaChainAddress: return "Maya"
+        case .cosmosAddress: return "Cosmos"
         case let .hdExtendedKey(key):
             switch key {
             case .public: return "HD"
@@ -461,6 +477,7 @@ public extension AccountType {
         case nearAddress = "near_address"
         case thorChainAddress = "thorchain_address"
         case mayaChainAddress = "mayachain_address"
+        case cosmosAddress = "cosmos_address"
         case hdExtendedKey = "hd_extended_key"
         case btcAddress = "bitcoin_address"
         case moneroWatchAccount = "monero_watch_account"
@@ -482,6 +499,7 @@ public extension AccountType {
             case .nearAddress: self = .nearAddress
             case .thorChainAddress: self = .thorChainAddress
             case .mayaChainAddress: self = .mayaChainAddress
+            case .cosmosAddress: self = .cosmosAddress
             case .hdExtendedKey: self = .hdExtendedKey
             case .btcAddress: self = .btcAddress
             case .moneroWatchAccount: self = .moneroWatchAccount
@@ -521,6 +539,8 @@ extension AccountType: Hashable {
         case let (.thorChainAddress(lhsAddress), .thorChainAddress(rhsAddress)):
             return lhsAddress == rhsAddress
         case let (.mayaChainAddress(lhsAddress), .mayaChainAddress(rhsAddress)):
+            return lhsAddress == rhsAddress
+        case let (.cosmosAddress(lhsAddress), .cosmosAddress(rhsAddress)):
             return lhsAddress == rhsAddress
         case let (.hdExtendedKey(lhsKey), .hdExtendedKey(rhsKey)):
             return lhsKey == rhsKey
@@ -579,6 +599,9 @@ extension AccountType: Hashable {
             hasher.combine(address)
         case let .mayaChainAddress(address):
             hasher.combine("mayaChainAddress")
+            hasher.combine(address)
+        case let .cosmosAddress(address):
+            hasher.combine("cosmosAddress")
             hasher.combine(address)
         case let .hdExtendedKey(key):
             hasher.combine("hdExtendedKey")

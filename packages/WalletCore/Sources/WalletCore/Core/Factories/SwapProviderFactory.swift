@@ -385,6 +385,8 @@ public enum SwapProviderResolver: ISwapProviderResolver {
     // - EVM chains (`evm_contract_call` -> router `depositWithExpiry` calldata)
     // - UTXO chains (`utxo_op_return`: BTC, BCH, ECASH, LTC, DASH, DOGE)
     // - Settlement chains (`cosmos_memo`: THORChain RUNE/TCY/RUJI/Secured Assets, MayaChain CACAO)
+    // - Native Cosmos Hub on THORCHAIN (`cosmos_memo` with `inboundAddress` -> Cosmos bank `MsgSend`
+    //   carrying `TxBody.memo`; never `MsgDeposit`)
     // - TRON on THORCHAIN (validated server-built `TransferContract` / TRC-20 `TriggerSmartContract`
     //   carrying the swap memo in `raw_data.data` or router `depositWithExpiry` calldata)
     // - Native SOL on THORCHAIN (locally built & validated Legacy SystemProgram Transfer + SPL Memo v2)
@@ -392,7 +394,7 @@ public enum SwapProviderResolver: ISwapProviderResolver {
     // - Zcash on MAYACHAIN ONLY (via Maya's `delivery.shieldedMemoAddress`); THORChain ZEC sells
     //   require transparent OP_RETURN which ZcashAdapter cannot build, so ZEC sell is excluded for
     //   THORCHAIN (buying ZEC remains supported with transparent/TEX destinations).
-    // TON, Stellar, Monero, Zano, and Near (plus non-native SOL/XRP tokens) are excluded as sell chains
+    // TON, Stellar, Monero, Zano, and Near (plus non-native SOL/XRP/Cosmos tokens) are excluded as sell chains
     // so users never hit confirmation errors.
     static func supportsThorChainDeposit(token: Token, providerId: String) -> Bool {
         let blockchainType = token.blockchainType
@@ -415,7 +417,7 @@ public enum SwapProviderResolver: ISwapProviderResolver {
             default:
                 return false
             }
-        case .solana, .xrp:
+        case .solana, .xrp, .cosmos:
             return normalizedProviderId == USwapProviderInfo.thorChain.id && token.type.isNative
         case .zcash:
             return normalizedProviderId == USwapProviderInfo.maya.id

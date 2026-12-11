@@ -39,6 +39,7 @@ public final class USwapAssetRepository {
         "zano": .zano,
         "thorchain-1": .thorChain,
         "mayachain-mainnet-v1": .mayaChain,
+        "cosmoshub-4": .cosmos,
     ]
 
     // TC Aggregator v3 `execution.chain` uses chain codes ("ETH", "BTC", "SOL", "BSC", …)
@@ -79,6 +80,7 @@ public final class USwapAssetRepository {
         "ZANO": .zano,
         "THOR": .thorChain,
         "MAYA": .mayaChain,
+        "GAIA": .cosmos,
     ]
 
     public static func blockchainType(forChain chain: String) -> BlockchainType? {
@@ -373,6 +375,14 @@ private extension USwapAssetRepository {
         case .mayaChain:
             // Only the settlement coin is served (MAYA.CACAO); Maya lists no secured assets.
             guard let asset = try? ThorChainKit.Asset(notation: identifier), asset == .cacao else {
+                return []
+            }
+
+            return blockchainType.nativeTokenQueries
+
+        case .cosmos:
+            // Only native ATOM is supported on Cosmos Hub (GAIA.ATOM); ignore IBC/other denoms.
+            guard let asset = try? ThorChainKit.Asset(notation: identifier), asset == .atom else {
                 return []
             }
 

@@ -13,6 +13,7 @@ enum BlockchainSettingsModule {
             nearNodeManager: Core.shared.nearNodeManager,
             thorChainEndpointManager: Core.shared.thorChainEndpointManager,
             mayaChainEndpointManager: Core.shared.mayaChainEndpointManager,
+            cosmosEndpointManager: Core.shared.cosmosEndpointManager,
             marketKit: Core.shared.marketKit
         )
         return BlockchainSettingsView(viewModel: viewModel)

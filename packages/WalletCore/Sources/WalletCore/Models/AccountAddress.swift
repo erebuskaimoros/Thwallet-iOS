@@ -40,15 +40,20 @@ public enum AccountAddress {
         throw AdapterError.unsupportedAccount
     }
 
-    // Provider chain is single-network (THOR mainnet); other thornode-family networks
-    // derive directly from the seed with the same coin type and their own hrp, or take the watched address.
+    // Provider chain is single-network (THOR mainnet); other Cosmos/thornode-family networks
+    // derive directly from the seed with their own coin type and hrp, or take the watched address.
     static func thorChainAddress(account: Account, network: ThorChainKit.Network) throws -> ThorChainKit.Address {
         guard network != .mainnet else {
             return try thorChainAddress(account: account)
         }
 
-        if case let .mayaChainAddress(address) = account.type {
+        switch (account.type, network) {
+        case let (.mayaChainAddress(address), .mayaMainnet):
             return try ThorChainKit.Address(address, network: network)
+        case let (.cosmosAddress(address), .cosmosMainnet):
+            return try ThorChainKit.Address(address, network: network)
+        default:
+            break
         }
 
         guard let seed = account.type.mnemonicSeed else {

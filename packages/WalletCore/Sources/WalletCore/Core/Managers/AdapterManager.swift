@@ -27,6 +27,7 @@ public class AdapterManager {
     private let zcashNodeManager: ZcashNodeManager
     private let thorChainKitManager: ThorChainKitManager
     private let mayaChainKitManager: ThorChainKitManager
+    private let cosmosKitManager: ThorChainKitManager
 
     private let adapterDataReadySubject = PassthroughSubject<AdapterData, Never>()
     private var cancellables = Set<AnyCancellable>()
@@ -37,7 +38,7 @@ public class AdapterManager {
 
     init(adapterFactory: AdapterFactory, walletManager: WalletManager, evmBlockchainManager: EvmBlockchainManager,
          tronKitManager: TronKitManager, tonKitManager: TonKitManager, stellarKitManager: StellarKitManager, zanoKitManager: ZanoKitManager, solanaKitManager: SolanaKitManager, xrpKitManager: XrpKitManager, nearKitManager: NearKitManager,
-         btcBlockchainManager: BtcBlockchainManager, moneroNodeManager: MoneroNodeManager, zanoNodeManager: ZanoNodeManager, zcashNodeManager: ZcashNodeManager, thorChainKitManager: ThorChainKitManager, mayaChainKitManager: ThorChainKitManager)
+         btcBlockchainManager: BtcBlockchainManager, moneroNodeManager: MoneroNodeManager, zanoNodeManager: ZanoNodeManager, zcashNodeManager: ZcashNodeManager, thorChainKitManager: ThorChainKitManager, mayaChainKitManager: ThorChainKitManager, cosmosKitManager: ThorChainKitManager)
     {
         self.adapterFactory = adapterFactory
         self.walletManager = walletManager
@@ -54,6 +55,7 @@ public class AdapterManager {
         self.zcashNodeManager = zcashNodeManager
         self.thorChainKitManager = thorChainKitManager
         self.mayaChainKitManager = mayaChainKitManager
+        self.cosmosKitManager = cosmosKitManager
 
         walletManager.activeWalletDataUpdatedObservable
             .observeOn(SerialDispatchQueueScheduler(qos: .userInitiated))
@@ -78,6 +80,7 @@ public class AdapterManager {
             .store(in: &cancellables)
         subscribe(disposeBag, thorChainKitManager.kitUpdatedObservable) { [weak self] in self?.recreateAdapter(blockchainType: .thorChain) }
         subscribe(disposeBag, mayaChainKitManager.kitUpdatedObservable) { [weak self] in self?.recreateAdapter(blockchainType: .mayaChain) }
+        subscribe(disposeBag, cosmosKitManager.kitUpdatedObservable) { [weak self] in self?.recreateAdapter(blockchainType: .cosmos) }
         subscribe(disposeBag, tronKitManager.tronKitUpdatedObservable) { [weak self] in self?.handleUpdatedEvmKit(blockchainType: .tron) }
         subscribe(disposeBag, solanaKitManager.kitStoppedObservable) { [weak self] in self?.recreateAdapter(blockchainType: .solana) }
         subscribe(disposeBag, xrpKitManager.kitStoppedObservable) { [weak self] in self?.recreateAdapter(blockchainType: .xrp) }

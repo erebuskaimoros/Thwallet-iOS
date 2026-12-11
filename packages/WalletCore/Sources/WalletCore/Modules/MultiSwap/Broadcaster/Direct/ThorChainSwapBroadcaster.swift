@@ -1,6 +1,71 @@
+import BigInt
 import Foundation
 import MarketKit
 import ThorChainKit
+
+enum ThorChainSwapBroadcasterError: Error, Equatable, LocalizedError {
+    case feeIncreased
+
+    var errorDescription: String? {
+        switch self {
+        case .feeIncreased:
+            return "Network fee increased above the confirmed quote; please refresh and retry"
+        }
+    }
+}
+
+struct ThorChainSwapQuotedTransaction {
+    let nativeFee: BigUInt
+    let send: () async throws -> BroadcastResult
+}
+
+protocol IThorChainSwapClient {
+    var isStandardCosmos: Bool { get }
+    func quote(
+        kind: ThorChainExecutable.Kind,
+        denom: ThorChainKit.Denom,
+        amount: ThorChainKit.SendAmount,
+        memo: String
+    ) async throws -> ThorChainSwapQuotedTransaction
+}
+
+extension ThorChainKitWrapper: IThorChainSwapClient {
+    var isStandardCosmos: Bool {
+        thorChainKit.network.isStandardCosmos
+    }
+
+    func quote(
+        kind: ThorChainExecutable.Kind,
+        denom: ThorChainKit.Denom,
+        amount: ThorChainKit.SendAmount,
+        memo: String
+    ) async throws -> ThorChainSwapQuotedTransaction {
+        let quote: ThorChainKit.SendQuote
+        switch kind {
+        case let .deposit(asset):
+            guard !thorChainKit.network.isStandardCosmos else {
+                throw SwapBroadcasterError.dataMismatch
+            }
+            quote = try await thorChainKit.depositQuote(asset: asset, denom: denom, amount: amount, memo: memo)
+        case let .send(recipient):
+            quote = try await thorChainKit.quote(
+                to: recipient,
+                amount: amount,
+                memo: memo.isEmpty ? nil : memo,
+                denom: denom
+            )
+        }
+        return ThorChainSwapQuotedTransaction(nativeFee: quote.nativeFee) {
+            let submission = try await self.send(quote: quote)
+            switch submission.state {
+            case .checkTxAccepted:
+                return BroadcastResult(txHash: submission.transactionId.hash, trackingHandle: nil)
+            case .unknown:
+                throw ThorChainSendHelper.Error.submissionUnknown
+            }
+        }
+    }
+}
 
 class ThorChainSwapBroadcaster: ISwapBroadcaster {
     private let account: Account
@@ -14,28 +79,106 @@ class ThorChainSwapBroadcaster: ISwapBroadcaster {
             throw SwapBroadcasterError.dataMismatch
         }
 
+        try Self.validateExecutable(executable)
+
         guard let adapter = Core.shared.adapterManager.adapter(for: executable.token) as? ThorChainAdapter else {
             throw SwapBroadcasterError.dataMismatch
         }
 
         // The bank denom comes from the token, never from the asset: the two do not
         // round-trip for x/-prefixed tokens.
-        let denom: ThorChainKit.Denom
-        switch executable.token.type {
-        case .native: denom = executable.token.blockchainType == .mayaChain ? .cacao : .rune
-        case let .thorChainAsset(rawDenom):
-            guard let parsed = try? ThorChainKit.Denom(rawValue: rawDenom) else { throw SwapBroadcasterError.dataMismatch }
-            denom = parsed
-        default: throw SwapBroadcasterError.dataMismatch
-        }
+        let denom = try Self.denom(for: executable.token)
 
         return ThorChainPrepared(
-            wrapper: adapter.thorChainKitWrapper,
+            client: adapter.thorChainKitWrapper,
+            token: executable.token,
             kind: executable.kind,
             denom: denom,
             amount: .exact(executable.token.fractionalMonetaryValue(value: executable.amount)),
-            memo: executable.memo
+            memo: executable.memo,
+            maxApprovedFee: executable.maxApprovedFee
         )
+    }
+
+    static func validateExecutable(_ executable: ThorChainExecutable) throws {
+        if executable.token.blockchainType == .cosmos {
+            guard executable.token.type == .native else {
+                throw SwapBroadcasterError.dataMismatch
+            }
+            if let maxApprovedFee = executable.maxApprovedFee,
+               Self.cosmosApprovedFeeBaseUnits(maxApprovedFee) == nil
+            {
+                throw SwapBroadcasterError.dataMismatch
+            }
+            switch executable.kind {
+            case .deposit:
+                // Cosmos Hub has no MsgDeposit; only bank MsgSend with memo is supported.
+                throw SwapBroadcasterError.dataMismatch
+            case let .send(recipient):
+                guard recipient.network == .cosmosMainnet else {
+                    throw SwapBroadcasterError.dataMismatch
+                }
+            }
+        }
+    }
+
+    /// Converts a displayed Cosmos Hub ATOM fee (`Decimal`, 6 decimals) to exact `uatom`
+    /// base units (`BigUInt`) without floating-point (`Double`) precision loss, rounding
+    /// down so the broadcaster never authorizes more than the displayed fee.
+    static func cosmosApprovedFeeBaseUnits(_ maxApprovedFee: Decimal) -> BigUInt? {
+        guard maxApprovedFee.isFinite, !maxApprovedFee.isNaN, maxApprovedFee > 0 else {
+            return nil
+        }
+        var fee = maxApprovedFee
+        var scale = Decimal(1_000_000)
+        var scaled = Decimal()
+        guard NSDecimalMultiply(&scaled, &fee, &scale, .down) == .noError else {
+            return nil
+        }
+        var floored = Decimal()
+        NSDecimalRound(&floored, &scaled, 0, .down)
+        guard floored > 0 else {
+            return nil
+        }
+        let formatted = NSDecimalString(&floored, Locale(identifier: "en_US_POSIX"))
+        return BigUInt(formatted)
+    }
+
+    /// Enforces displayed-vs-signed fee parity on floating-fee Cosmos Hub swaps: refuses
+    /// to sign or broadcast if the fresh preflight `quote.nativeFee` exceeds the fee the
+    /// user confirmed on screen.
+    static func validateCosmosApprovedFee(
+        quoteNativeFee: BigUInt,
+        blockchainType: BlockchainType,
+        maxApprovedFee: Decimal?
+    ) throws {
+        guard blockchainType == .cosmos, let maxApprovedFee else {
+            return
+        }
+        guard let approvedBaseUnits = Self.cosmosApprovedFeeBaseUnits(maxApprovedFee) else {
+            throw SwapBroadcasterError.dataMismatch
+        }
+        guard quoteNativeFee <= approvedBaseUnits else {
+            throw ThorChainSwapBroadcasterError.feeIncreased
+        }
+    }
+
+    static func denom(for token: Token) throws -> ThorChainKit.Denom {
+        switch token.type {
+        case .native:
+            switch token.blockchainType {
+            case .mayaChain: return .cacao
+            case .cosmos: return .uatom
+            case .thorChain: return .rune
+            default: throw SwapBroadcasterError.dataMismatch
+            }
+        case let .thorChainAsset(rawDenom):
+            guard token.blockchainType == .thorChain,
+                  let parsed = try? ThorChainKit.Denom(rawValue: rawDenom)
+            else { throw SwapBroadcasterError.dataMismatch }
+            return parsed
+        default: throw SwapBroadcasterError.dataMismatch
+        }
     }
 
     func submit(_ prepared: IPrepared) async throws -> BroadcastResult {
@@ -43,36 +186,44 @@ class ThorChainSwapBroadcaster: ISwapBroadcaster {
             throw SwapBroadcasterError.dataMismatch
         }
 
-        let kit = prepared.wrapper.thorChainKit
-        let quote: ThorChainKit.SendQuote
-        switch prepared.kind {
-        case let .deposit(asset):
-            quote = try await kit.depositQuote(asset: asset, denom: prepared.denom, amount: prepared.amount, memo: prepared.memo)
-        case let .send(recipient):
-            quote = try await kit.quote(to: recipient, amount: prepared.amount, memo: prepared.memo, denom: prepared.denom)
+        if case .deposit = prepared.kind, prepared.client.isStandardCosmos {
+            throw SwapBroadcasterError.dataMismatch
         }
 
-        let submission = try await prepared.wrapper.send(quote: quote)
+        let quoted = try await prepared.client.quote(
+            kind: prepared.kind,
+            denom: prepared.denom,
+            amount: prepared.amount,
+            memo: prepared.memo
+        )
 
-        switch submission.state {
-        case .checkTxAccepted:
-            return BroadcastResult(txHash: submission.transactionId.hash, trackingHandle: nil)
-        case .unknown:
-            throw ThorChainSendHelper.Error.submissionUnknown
-        }
+        try Self.validateCosmosApprovedFee(
+            quoteNativeFee: quoted.nativeFee,
+            blockchainType: prepared.token.blockchainType,
+            maxApprovedFee: prepared.maxApprovedFee
+        )
+
+        return try await quoted.send()
     }
 }
 
 struct ThorChainPrepared: IPrepared {
-    let wrapper: ThorChainKitWrapper
+    let client: any IThorChainSwapClient
+    let token: Token
     let kind: ThorChainExecutable.Kind
     let denom: ThorChainKit.Denom
     let amount: ThorChainKit.SendAmount
     let memo: String
+    let maxApprovedFee: Decimal?
 }
 
 extension ThorChainSwapBroadcaster: ISwapBroadcasterType {
     static func make(blockchainType: BlockchainType, account: Account) -> ISwapBroadcaster? {
-        blockchainType == .thorChain || blockchainType == .mayaChain ? ThorChainSwapBroadcaster(account: account) : nil
+        switch blockchainType {
+        case .thorChain, .mayaChain, .cosmos:
+            return ThorChainSwapBroadcaster(account: account)
+        default:
+            return nil
+        }
     }
 }

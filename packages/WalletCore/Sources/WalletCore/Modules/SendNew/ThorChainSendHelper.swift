@@ -23,7 +23,12 @@ enum ThorChainSendHelper {
     }
 
     static func caution(_ error: Swift.Error, feeToken: Token) -> CautionNew {
-        let chainName = feeToken.blockchainType == .mayaChain ? "Maya" : "THORChain"
+        let chainName: String
+        switch feeToken.blockchainType {
+        case .mayaChain: chainName = "Maya"
+        case .cosmos: chainName = "Cosmos Hub"
+        default: chainName = "THORChain"
+        }
         let text: String
         switch error as? Error {
         case .invalidAmount: text = "Invalid amount"

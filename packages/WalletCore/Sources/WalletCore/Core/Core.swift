@@ -117,6 +117,7 @@ public class Core {
     private let zcashNodeUpdateSignalProvider: ZcashNodeUpdateSignalProvider
     let thorChainEndpointManager: ThorChainEndpointManager
     let mayaChainEndpointManager: ThorChainEndpointManager
+    let cosmosEndpointManager: ThorChainEndpointManager
     let restoreStateManager: RestoreStateManager
     public let evmBlockchainManager: EvmBlockchainManager
     let evmLabelManager: EvmLabelManager
@@ -310,6 +311,13 @@ public class Core {
         // No auto-enable deps for Maya: the catalog has no Maya denoms and the app maps
         // .thorChainAsset to THOR only (AccountType.supports, AdapterFactory).
         let mayaChainKitManager = ThorChainKitManager(endpointManager: mayaChainEndpointManager, network: .mayaMainnet)
+        cosmosEndpointManager = ThorChainEndpointManager(
+            blockchainSettingsStorage: blockchainSettingsStorage,
+            endpointProvider: CosmosEndpointConfigurationProvider(),
+            blockchainType: .cosmos
+        )
+        // No auto-enable deps for Cosmos Hub: native ATOM only; never auto-enable IBC or factory denoms.
+        let cosmosKitManager = ThorChainKitManager(endpointManager: cosmosEndpointManager, network: .cosmosMainnet)
         tronAccountManager = TronAccountManager(accountManager: accountManager, walletManager: walletManager, marketKit: marketKit, tronKitManager: tronKitManager, restoreStateManager: restoreStateManager)
 
         tonKitManager = TonKitManager(restoreStateManager: restoreStateManager, marketKit: marketKit, walletManager: walletManager)
@@ -369,6 +377,7 @@ public class Core {
             tronKitManager: tronKitManager,
             thorChainKitManager: thorChainKitManager,
             mayaChainKitManager: mayaChainKitManager,
+            cosmosKitManager: cosmosKitManager,
             tonKitManager: tonKitManager,
             stellarKitManager: stellarKitManager,
             zanoKitManager: zanoKitManager,
@@ -396,7 +405,8 @@ public class Core {
             zanoNodeManager: zanoNodeManager,
             zcashNodeManager: zcashNodeManager,
             thorChainKitManager: thorChainKitManager,
-            mayaChainKitManager: mayaChainKitManager
+            mayaChainKitManager: mayaChainKitManager,
+            cosmosKitManager: cosmosKitManager
         )
         transactionAdapterManager = TransactionAdapterManager(
             adapterManager: adapterManager,

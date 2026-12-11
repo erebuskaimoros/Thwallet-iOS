@@ -87,6 +87,51 @@ final class MayaChainEndpointConfigurationProvider: IThorChainEndpointConfigurat
     }
 }
 
+// Cosmos Hub (cosmoshub-4) served by the same kit; standard Cosmos SDK chain with
+// REST + CometBFT RPC families and no Midgard (history comes from CosmosRestHistoryProvider).
+final class CosmosEndpointConfigurationProvider: IThorChainEndpointConfigurationProvider {
+    func configuration() throws -> ThorChainEndpointConfiguration {
+        let families = try [
+            ThorChainKit.EndpointFamilyDescriptor(
+                id: "PublicNode",
+                cosmosRestURL: URL(string: "https://cosmos-rest.publicnode.com")!,
+                cometBftURL: URL(string: "https://cosmos-rpc.publicnode.com")!
+            ),
+            ThorChainKit.EndpointFamilyDescriptor(
+                id: "Polkachu",
+                cosmosRestURL: URL(string: "https://cosmos-api.polkachu.com")!,
+                cometBftURL: URL(string: "https://cosmos-rpc.polkachu.com")!
+            ),
+            ThorChainKit.EndpointFamilyDescriptor(
+                id: "Keplr",
+                cosmosRestURL: URL(string: "https://lcd-cosmoshub.keplr.app")!,
+                cometBftURL: URL(string: "https://rpc-cosmoshub.keplr.app")!
+            ),
+            ThorChainKit.EndpointFamilyDescriptor(
+                id: "LavenderFive",
+                cosmosRestURL: URL(string: "https://rest.lavenderfive.com/cosmoshub")!,
+                cometBftURL: URL(string: "https://rpc.lavenderfive.com/cosmoshub")!
+            ),
+        ]
+        return try ThorChainEndpointConfiguration(
+            value: ThorChainKit.EndpointConfiguration(
+                families: families,
+                midgardURLs: []
+            ),
+            approvedMainnetHosts: [
+                "cosmos-rest.publicnode.com",
+                "cosmos-rpc.publicnode.com",
+                "cosmos-api.polkachu.com",
+                "cosmos-rpc.polkachu.com",
+                "lcd-cosmoshub.keplr.app",
+                "rpc-cosmoshub.keplr.app",
+                "rest.lavenderfive.com",
+                "rpc.lavenderfive.com",
+            ]
+        )
+    }
+}
+
 final class ThorChainKitWrapper {
     let thorChainKit: ThorChainKit.Kit
     private let signer: ThorChainKit.Signer?
@@ -144,7 +189,7 @@ final class ThorChainKitManager {
 
     convenience init(endpointProvider: IThorChainEndpointConfigurationProvider, network: ThorChainKit.Network = .mainnet) {
         self.init(
-            endpointManager: ThorChainEndpointManager(endpointProvider: endpointProvider, blockchainType: network.chain == .maya ? .mayaChain : .thorChain),
+            endpointManager: ThorChainEndpointManager(endpointProvider: endpointProvider, blockchainType: Self.blockchainType(for: network.chain)),
             network: network
         )
     }
@@ -187,7 +232,7 @@ final class ThorChainKitManager {
             guard !words.isEmpty, account.type.mnemonicSeed != nil else {
                 throw ThorChainKitManagerError.mnemonicNoSeed
             }
-        case .thorChainAddress, .mayaChainAddress:
+        case .thorChainAddress, .mayaChainAddress, .cosmosAddress:
             ()
         default:
             throw ThorChainKitManagerError.unsupportedAccount
@@ -226,7 +271,8 @@ final class ThorChainKitManager {
     // dual pattern: a one-shot balances pass for restore, then tx-driven enabling.
     // Re-subscription is free: a new kit (endpoint or account switch) passes here again.
     private func subscribeToAutoEnable(kit: ThorChainKit.Kit, address: ThorChainKit.Address, account: Account) {
-        guard let restoreStateManager else { return }
+        // Cosmos Hub only supports native ATOM; never auto-enable IBC or factory denoms.
+        guard let restoreStateManager, !network.isStandardCosmos else { return }
 
         let blockchainType = blockchainType
         let restoreState = restoreStateManager.restoreState(account: account, blockchainType: blockchainType)
@@ -310,14 +356,24 @@ final class ThorChainKitManager {
     }
 
     static func autoEnableQueries(denoms: [ThorChainKit.Denom], nativeDenom: ThorChainKit.Denom, existingTokenTypeIds: [String], blockchainType: BlockchainType) -> [TokenQuery] {
-        denoms
+        guard blockchainType != .cosmos else { return [] }
+
+        return denoms
             .filter { $0 != nativeDenom }
             .map { TokenQuery(blockchainType: blockchainType, tokenType: .thorChainAsset(denom: $0.rawValue)) }
             .filter { !existingTokenTypeIds.contains($0.tokenType.id) }
     }
 
     private var blockchainType: BlockchainType {
-        network.chain == .maya ? .mayaChain : .thorChain
+        Self.blockchainType(for: network.chain)
+    }
+
+    private static func blockchainType(for chain: ThorChainKit.Network.Chain) -> BlockchainType {
+        switch chain {
+        case .thor: return .thorChain
+        case .maya: return .mayaChain
+        case .cosmos: return .cosmos
+        }
     }
 
     private func validate(endpointConfiguration: ThorChainEndpointConfiguration) throws {
@@ -343,7 +399,7 @@ final class ThorChainKitManager {
 
     private func signer(account: Account) throws -> ThorChainKit.Signer? {
         switch account.type {
-        case .thorChainAddress, .mayaChainAddress: return nil
+        case .thorChainAddress, .mayaChainAddress, .cosmosAddress: return nil
         default: ()
         }
 
@@ -351,7 +407,7 @@ final class ThorChainKitManager {
             throw ThorChainKitManagerError.mnemonicNoSeed
         }
 
-        return try ThorChainKit.Signer.instance(seed: seed)
+        return try ThorChainKit.Signer.instance(seed: seed, network: network)
     }
 
     private struct CacheIdentity: Equatable {

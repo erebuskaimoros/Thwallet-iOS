@@ -116,6 +116,8 @@ extension AccountTypeBackupCodec {
             return (try? ThorChainKit.Address(string, network: .mainnet)).map { Decoded(.thorChainAddress(address: $0.raw)) }
         case .mayaChainAddress:
             return (try? ThorChainKit.Address(string, network: .mayaMainnet)).map { Decoded(.mayaChainAddress(address: $0.raw)) }
+        case .cosmosAddress:
+            return (try? ThorChainKit.Address(string, network: .cosmosMainnet)).map { Decoded(.cosmosAddress(address: $0.raw)) }
         case .moneroWatchAccount:
             return moneroWatchAccount(string: string)
         case .moneroMnemonic:

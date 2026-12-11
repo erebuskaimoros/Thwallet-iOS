@@ -149,6 +149,7 @@ struct SwapLegsBuilder {
         switch chainId {
         case "thorchain-1": return "https://thorchain.net/tx/" + hash
         case "mayachain-mainnet-v1": return "https://www.mayascan.org/tx/" + hash
+        case "cosmoshub-4": return "https://www.mintscan.io/cosmos/tx/" + hash
         case "near": return "https://nearblocks.io/txns/" + hash
         case "solana": return "https://solscan.io/tx/" + hash
         case "ripple": return "https://xrpscan.com/tx/" + hash
@@ -184,6 +185,7 @@ struct SwapLegsBuilder {
         case .xrp: return "https://xrpscan.com/tx/" + hash
         case .mayaChain: return "https://www.mayascan.org/tx/" + hash
         case .thorChain: return "https://thorchain.net/tx/" + hash
+        case .cosmos: return "https://www.mintscan.io/cosmos/tx/" + hash
         default: return nil
         }
     }

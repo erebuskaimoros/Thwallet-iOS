@@ -45,7 +45,7 @@ let package = Package(
         .package(url: "https://github.com/horizontalsystems/LitecoinKit.Swift", exact: "3.0.2"),
         .package(
             url: "https://github.com/erebuskaimoros/MarketKit.Swift.git",
-            revision: "4270a46087932465a44b8218535730ee1a3d4be5"
+            revision: "a91a596dd09930d3b3aa61b881d3734bb3d51247"
         ),
         .package(url: "https://github.com/horizontalsystems/MoneroKit.Swift", exact: "0.2.13"),
         .package(url: "https://github.com/horizontalsystems/NearKit.Swift.git", exact: "1.1.0"),
@@ -61,7 +61,10 @@ let package = Package(
         .package(url: "https://github.com/horizontalsystems/StellarKit.Swift", exact: "1.2.1"),
         .package(url: "https://github.com/horizontalsystems/TonConnectAPI", exact: "1.0.0"),
         .package(url: "https://github.com/horizontalsystems/TonKit.Swift", exact: "1.2.1"),
-        .package(url: "https://github.com/horizontalsystems/ThorChainKit.Swift", exact: "1.2.2"),
+        .package(
+            url: "https://github.com/erebuskaimoros/ThorChainKit.Swift.git",
+            revision: "7cadf18c6042381497bc0407aa9a2fdb65e832b0"
+        ),
         .package(url: "https://github.com/horizontalsystems/TronKit.Swift.git", exact: "1.5.2"),
         .package(url: "https://github.com/horizontalsystems/UIExtensions.Swift", exact: "1.0.2"),
         .package(url: "https://github.com/horizontalsystems/UniswapKit.Swift", exact: "3.3.0"),

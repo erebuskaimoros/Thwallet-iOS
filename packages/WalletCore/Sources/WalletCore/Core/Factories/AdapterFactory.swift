@@ -16,6 +16,7 @@ public class AdapterFactory {
     private let tronKitManager: TronKitManager
     private let thorChainKitManager: ThorChainKitManager
     private let mayaChainKitManager: ThorChainKitManager
+    private let cosmosKitManager: ThorChainKitManager
     private let tonKitManager: TonKitManager
     private let stellarKitManager: StellarKitManager
     private let zanoKitManager: ZanoKitManager
@@ -46,6 +47,10 @@ public class AdapterFactory {
                 endpointManager: ThorChainEndpointManager(endpointProvider: MayaChainEndpointConfigurationProvider(), blockchainType: .mayaChain),
                 network: .mayaMainnet
             ),
+            cosmosKitManager: ThorChainKitManager(
+                endpointManager: ThorChainEndpointManager(endpointProvider: CosmosEndpointConfigurationProvider(), blockchainType: .cosmos),
+                network: .cosmosMainnet
+            ),
             tonKitManager: tonKitManager,
             stellarKitManager: stellarKitManager,
             zanoKitManager: zanoKitManager,
@@ -60,7 +65,7 @@ public class AdapterFactory {
     }
 
     init(evmBlockchainManager: EvmBlockchainManager, evmSyncSourceManager: EvmSyncSourceManager, moneroNodeManager: MoneroNodeManager, zcashNodeManager: ZcashNodeManager,
-         btcBlockchainManager: BtcBlockchainManager, tronKitManager: TronKitManager, thorChainKitManager: ThorChainKitManager, mayaChainKitManager: ThorChainKitManager, tonKitManager: TonKitManager, stellarKitManager: StellarKitManager,
+         btcBlockchainManager: BtcBlockchainManager, tronKitManager: TronKitManager, thorChainKitManager: ThorChainKitManager, mayaChainKitManager: ThorChainKitManager, cosmosKitManager: ThorChainKitManager, tonKitManager: TonKitManager, stellarKitManager: StellarKitManager,
          zanoKitManager: ZanoKitManager, solanaKitManager: SolanaKitManager, xrpKitManager: XrpKitManager, nearKitManager: NearKitManager, restoreSettingsManager: RestoreSettingsManager, coinManager: CoinManager,
          spamWrapper: SpamWrapper, evmLabelManager: EvmLabelManager)
     {
@@ -72,6 +77,7 @@ public class AdapterFactory {
         self.tronKitManager = tronKitManager
         self.thorChainKitManager = thorChainKitManager
         self.mayaChainKitManager = mayaChainKitManager
+        self.cosmosKitManager = cosmosKitManager
         self.tonKitManager = tonKitManager
         self.stellarKitManager = stellarKitManager
         self.zanoKitManager = zanoKitManager
@@ -122,18 +128,27 @@ public class AdapterFactory {
         return TronAdapter(tronKitWrapper: tronKitWrapper)
     }
 
-    // THORChain (RUNE) and Maya (CACAO) share the ThorChainKit; pick the per-chain manager
+    // THORChain (RUNE), Maya (CACAO), and Cosmos Hub (ATOM) share ThorChainKit; pick the per-chain manager
     func thorChainFamilyKitManager(blockchainType: BlockchainType) -> ThorChainKitManager {
-        blockchainType == .mayaChain ? mayaChainKitManager : thorChainKitManager
+        switch blockchainType {
+        case .mayaChain: return mayaChainKitManager
+        case .cosmos: return cosmosKitManager
+        default: return thorChainKitManager
+        }
     }
 
     private func thorChainAdapter(wallet: Wallet) -> IAdapter? {
         let blockchainType = wallet.token.blockchainType
-        guard blockchainType == .thorChain || blockchainType == .mayaChain else { return nil }
+        guard blockchainType == .thorChain || blockchainType == .mayaChain || blockchainType == .cosmos else { return nil }
 
         let denom: ThorChainKit.Denom
         switch wallet.token.type {
-        case .native: denom = blockchainType == .mayaChain ? .cacao : .rune
+        case .native:
+            switch blockchainType {
+            case .mayaChain: denom = .cacao
+            case .cosmos: denom = .uatom
+            default: denom = .rune
+            }
         // Never fall back to the native coin on a malformed reference — that would move the wrong asset.
         case let .thorChainAsset(rawDenom):
             guard blockchainType == .thorChain, let parsed = try? ThorChainKit.Denom(rawValue: rawDenom) else { return nil }
@@ -356,7 +371,7 @@ extension AdapterFactory {
         case (.native, .tron):
             return tronAdapter(wallet: wallet)
 
-        case (.native, .thorChain), (.thorChainAsset, .thorChain), (.native, .mayaChain):
+        case (.native, .thorChain), (.thorChainAsset, .thorChain), (.native, .mayaChain), (.native, .cosmos):
             return thorChainAdapter(wallet: wallet)
 
         case let (.eip20(address), .tron):

@@ -98,6 +98,8 @@ enum AddressParserFactory {
             return [ThorChainAddressParserItem()]
         case .mayaChain:
             return [ThorChainAddressParserItem(blockchainType: .mayaChain, network: .mayaMainnet)]
+        case .cosmos:
+            return [ThorChainAddressParserItem(blockchainType: .cosmos, network: .cosmosMainnet)]
         case .zcash:
             let network = ZcashNetworkBuilder.network(for: ZcashAdapter.networkType)
             let validator = ZcashAddressValidator(network: network)

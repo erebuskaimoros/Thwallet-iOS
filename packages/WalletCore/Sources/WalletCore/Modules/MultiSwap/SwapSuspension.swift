@@ -113,6 +113,7 @@ enum CanonicalAssetId {
         .stellar: "XLM",
         .thorChain: "THOR",
         .mayaChain: "MAYA",
+        .cosmos: "GAIA",
         .xrp: "XRP",
         .near: "NEAR",
         // Thwallet chains, spelled as Android Thwallet's SwapSuspension table spells them.
@@ -151,6 +152,7 @@ enum CanonicalAssetId {
         .stellar: "XLM",
         .thorChain: "RUNE",
         .mayaChain: "CACAO",
+        .cosmos: "ATOM",
         .xrp: "XRP",
         .near: "NEAR",
         .dogecoin: "DOGE",

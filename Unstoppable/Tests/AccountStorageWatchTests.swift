@@ -4,23 +4,31 @@ import HsToolKit
 import Testing
 @testable import WalletCore
 
-// THORChain and Maya watch accounts survive a restart: saved by one AccountStorage, read back by a new one on the
-// same database. They keep the address in the record itself, so the keychain is never touched.
+// THORChain, Maya, and Cosmos watch accounts survive a restart: saved by one AccountStorage, read back by a new one
+// on the same database. They keep the address in the record itself, so the keychain is never touched.
 struct AccountStorageWatchTests {
-    @Test func thorChainAndMayaWatchAccountsSurviveRestart() throws {
+    @Test func thorChainMayaAndCosmosWatchAccountsSurviveRestart() throws {
         let dbPool = try Self.dbPool()
         let thor = Self.account(id: "thor-watch", type: .thorChainAddress(address: "thor1le9eykyndunax8k24w8fykd8ndx35w2h27c008"))
         let maya = Self.account(id: "maya-watch", type: .mayaChainAddress(address: "maya1le9eykyndunax8k24w8fykd8ndx35w2h2fxreh"))
+        let cosmos = Self.account(id: "cosmos-watch", type: .cosmosAddress(address: "cosmos19rl4cm2hmr8afy4kldpxz3fka4jguq0auqdal4"))
 
         let storage = Self.storage(dbPool: dbPool)
         storage.save(account: thor)
         storage.save(account: maya)
+        storage.save(account: cosmos)
+
+        let rawCosmosType = try dbPool.read { db in
+            try AccountRecord.filter(AccountRecord.Columns.id == cosmos.id).fetchOne(db)?.type
+        }
+        #expect(rawCosmosType == "cosmos_address")
 
         let (accounts, lostRecords) = Self.storage(dbPool: dbPool).allAccounts
 
         #expect(lostRecords.isEmpty)
         #expect(accounts.first { $0.id == thor.id }?.type == thor.type)
         #expect(accounts.first { $0.id == maya.id }?.type == maya.type)
+        #expect(accounts.first { $0.id == cosmos.id }?.type == cosmos.type)
     }
 }
 

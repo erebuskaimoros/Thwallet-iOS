@@ -102,7 +102,7 @@ class BaseThorChainMultiSwapProvider: IMultiSwapProvider {
                 gasRateUnits: swapQuote.gasRateUnits,
                 dustThreshold: swapQuote.dustThreshold
             )
-        case .thorChain, .mayaChain:
+        case .thorChain, .mayaChain, .cosmos:
             return MultiSwapQuote(expectedBuyAmount: swapQuote.expectedAmountOut, estimatedTime: swapQuote.totalSwapSeconds)
         default:
             throw SwapError.unsupportedTokenIn
@@ -254,13 +254,25 @@ class BaseThorChainMultiSwapProvider: IMultiSwapProvider {
                 fee: sendInfo?.fee,
                 toAddress: toAddress
             )
-        case .thorChain, .mayaChain:
+        case .thorChain, .mayaChain, .cosmos:
             // A settlement-native input (RUNE, CACAO) has no vault to pay into and takes
-            // a MsgDeposit; anything quoted with an inbound address is a plain transfer.
+            // a MsgDeposit; anything quoted with an inbound address (including Cosmos Hub ATOM)
+            // is a plain bank transfer. Cosmos Hub has no MsgDeposit and MUST have an inbound vault.
+            let network: ThorChainKit.Network
+            switch tokenIn.blockchainType {
+            case .mayaChain: network = .mayaMainnet
+            case .cosmos: network = .cosmosMainnet
+            default: network = .mainnet
+            }
+
             let kind: ThorChainExecutable.Kind
-            if let inboundAddress = swapQuote.inboundAddress {
-                kind = try .send(recipient: ThorChainKit.Address(inboundAddress, network: tokenIn.blockchainType == .mayaChain ? .mayaMainnet : .mainnet))
+            if let inboundAddress = swapQuote.inboundAddress, !inboundAddress.isEmpty {
+                let recipient = try Self.validateCosmosFamilyInboundAddress(inboundAddress, network: network)
+                kind = .send(recipient: recipient)
             } else {
+                guard tokenIn.blockchainType != .cosmos else {
+                    throw SwapError.noInboundAddress
+                }
                 guard let assetNotation = assetMap[tokenIn.tokenQuery.id.lowercased()] else {
                     throw SwapError.unsupportedTokenIn
                 }
@@ -268,12 +280,18 @@ class BaseThorChainMultiSwapProvider: IMultiSwapProvider {
             }
 
             let adapter = adapterManager.adapter(for: tokenIn) as? ThorChainAdapter
+            let fee: Decimal?
+            if let adapter {
+                fee = await adapter.refreshFee()
+            } else {
+                fee = nil
+            }
             // The fee is always paid in the chain's native coin, on top of the amount swapped.
             var transactionError: Error?
-            if let adapter {
+            if let adapter, let fee {
                 let insufficient = adapter.isNativeCoin
-                    ? amountIn + adapter.fee > adapter.availableBalance
-                    : amountIn > adapter.availableBalance || adapter.fee > adapter.runeAvailableBalance
+                    ? amountIn + fee > adapter.availableBalance
+                    : amountIn > adapter.availableBalance || fee > adapter.runeAvailableBalance
                 if insufficient {
                     transactionError = ThorChainKit.SendError.insufficientBalance
                 }
@@ -287,7 +305,7 @@ class BaseThorChainMultiSwapProvider: IMultiSwapProvider {
                 estimatedTime: swapQuote.totalSwapSeconds,
                 kind: kind,
                 memo: memo,
-                fee: adapter?.fee,
+                fee: fee,
                 transactionError: transactionError,
                 toAddress: toAddress
             )
@@ -420,6 +438,23 @@ class BaseThorChainMultiSwapProvider: IMultiSwapProvider {
         return try await DestinationHelper.resolveDestination(token: token).address
     }
 
+    static func validateCosmosFamilyInboundAddress(
+        _ inboundAddress: String,
+        network: ThorChainKit.Network
+    ) throws -> ThorChainKit.Address {
+        guard !inboundAddress.isEmpty,
+              inboundAddress == inboundAddress.trimmingCharacters(in: .whitespacesAndNewlines),
+              inboundAddress == inboundAddress.lowercased()
+        else {
+            throw SwapError.noInboundAddress
+        }
+        let recipient = try ThorChainKit.Address(inboundAddress, network: network)
+        guard recipient.raw == inboundAddress else {
+            throw SwapError.noInboundAddress
+        }
+        return recipient
+    }
+
     // THORChain pays ZEC only to a transparent address. The recipient screen may admit a unified
     // one when /v3/providers lists this id as vault-settled (MultiSwapProviderManager
     // .deliversShieldedZcash), so the native route refuses it here before quoting.
@@ -504,6 +539,10 @@ class BaseThorChainMultiSwapProvider: IMultiSwapProvider {
                 let denom = ThorChainKit.Denom.denom(for: asset)
                 tokenQueries = [TokenQuery(blockchainType: .thorChain, tokenType: denom == "rune" ? .native : .thorChainAsset(denom: denom))]
 
+            case .cosmos:
+                guard assetId.caseInsensitiveCompare("ATOM") == .orderedSame else { continue }
+                tokenQueries = blockchainType.nativeTokenQueries
+
             case .litecoin:
                 let supportedDerivations: [TokenType.Derivation] = [.bip44, .bip49, .bip84]
                 tokenQueries = supportedDerivations.map {
@@ -559,6 +598,7 @@ func thorChainBlockchainType(assetBlockchainId: String) -> BlockchainType? {
     case "DASH": return .dash
     case "DOGE": return .dogecoin
     case "ETH": return .ethereum
+    case "GAIA": return .cosmos
     case "LTC": return .litecoin
     case "ZEC": return .zcash
     case "THOR": return .thorChain

@@ -46,7 +46,9 @@ class ThorChainTransactionConverter {
             return AppValue(token: baseToken, value: value(decimals: baseToken.decimals))
         }
 
-        if let token = try? coinManager.token(query: TokenQuery(blockchainType: baseToken.blockchainType, tokenType: .thorChainAsset(denom: denom))) {
+        if baseToken.blockchainType != .cosmos,
+           let token = try? coinManager.token(query: TokenQuery(blockchainType: baseToken.blockchainType, tokenType: .thorChainAsset(denom: denom)))
+        {
             return AppValue(token: token, value: value(decimals: token.decimals))
         }
 

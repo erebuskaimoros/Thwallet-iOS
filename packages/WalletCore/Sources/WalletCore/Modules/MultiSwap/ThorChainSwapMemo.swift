@@ -54,6 +54,7 @@ enum ThorChainSwapMemo {
         case .litecoin: prefixes = ["ltc1"]
         case .thorChain: prefixes = ["thor1"]
         case .mayaChain: prefixes = ["maya1"]
+        case .cosmos: prefixes = ["cosmos1"]
         case .zcash: prefixes = ["u1", "zs1", "tex1"]
         default: prefixes = []
         }

@@ -8,7 +8,7 @@ class ThorChainTransactionsAdapter {
     private let thorChainKitWrapper: ThorChainKitWrapper
     private let converter: ThorChainTransactionConverter
 
-    init(thorChainKitWrapper: ThorChainKitWrapper, source: TransactionSource, baseToken: Token, coinManager: CoinManager) {
+    init(thorChainKitWrapper: ThorChainKitWrapper, source: TransactionSource, baseToken: Token, coinManager: ICoinManager) {
         self.thorChainKitWrapper = thorChainKitWrapper
         converter = ThorChainTransactionConverter(
             source: source,
@@ -78,7 +78,11 @@ extension ThorChainTransactionsAdapter: ITransactionsAdapter {
     }
 
     var explorerTitle: String {
-        thorChainKit.network.chain == .maya ? "MayaScan" : "RuneScan"
+        switch thorChainKit.network.chain {
+        case .thor: return "RuneScan"
+        case .maya: return "MayaScan"
+        case .cosmos: return "Mintscan"
+        }
     }
 
     var additionalTokenQueries: [TokenQuery] {
@@ -86,9 +90,11 @@ extension ThorChainTransactionsAdapter: ITransactionsAdapter {
     }
 
     func explorerUrl(transactionHash: String) -> String? {
-        thorChainKit.network.chain == .maya
-            ? "https://www.mayascan.org/tx/\(transactionHash)"
-            : "https://runescan.io/tx/\(transactionHash)"
+        switch thorChainKit.network.chain {
+        case .thor: return "https://runescan.io/tx/\(transactionHash)"
+        case .maya: return "https://www.mayascan.org/tx/\(transactionHash)"
+        case .cosmos: return "https://www.mintscan.io/cosmos/tx/\(transactionHash)"
+        }
     }
 
     func transactionsObservable(token: Token?, filter: TransactionTypeFilter, address: String?) -> Observable<[TransactionRecord]> {

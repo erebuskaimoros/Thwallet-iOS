@@ -140,6 +140,8 @@ public enum DestinationHelper {
             address = try AccountAddress.thorChainAddress(account: account, network: .mainnet).raw
         case .mayaChain:
             address = try AccountAddress.thorChainAddress(account: account, network: .mayaMainnet).raw
+        case .cosmos:
+            address = try AccountAddress.thorChainAddress(account: account, network: .cosmosMainnet).raw
         default:
             throw SwapError.noDestinationAddress
         }

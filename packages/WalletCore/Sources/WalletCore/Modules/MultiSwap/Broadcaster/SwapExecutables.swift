@@ -139,6 +139,17 @@ public struct ThorChainExecutable: ISwapExecutable {
     let kind: Kind
     let amount: Decimal
     let memo: String
+    /// Maximum network fee confirmed by the user on floating-fee Cosmos Hub swaps.
+    /// Broadcaster refuses to sign/broadcast if the fresh preflight quote exceeds this fee.
+    let maxApprovedFee: Decimal?
+
+    init(token: Token, kind: Kind, amount: Decimal, memo: String, maxApprovedFee: Decimal? = nil) {
+        self.token = token
+        self.kind = kind
+        self.amount = amount
+        self.memo = memo
+        self.maxApprovedFee = maxApprovedFee
+    }
 }
 
 public struct XrpExecutable: ISwapExecutable {

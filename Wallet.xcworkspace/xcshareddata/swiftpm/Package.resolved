@@ -280,9 +280,9 @@
     {
       "identity" : "marketkit.swift",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/horizontalsystems/MarketKit.Swift",
+      "location" : "https://github.com/erebuskaimoros/MarketKit.Swift.git",
       "state" : {
-        "revision" : "4270a46087932465a44b8218535730ee1a3d4be5"
+        "revision" : "a91a596dd09930d3b3aa61b881d3734bb3d51247"
       }
     },
     {
@@ -612,10 +612,9 @@
     {
       "identity" : "thorchainkit.swift",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/horizontalsystems/ThorChainKit.Swift",
+      "location" : "https://github.com/erebuskaimoros/ThorChainKit.Swift.git",
       "state" : {
-        "revision" : "64db60004004b5b3552916ca3d6d3e483214e07b",
-        "version" : "1.2.2"
+        "revision" : "7cadf18c6042381497bc0407aa9a2fdb65e832b0"
       }
     },
     {

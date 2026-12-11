@@ -27,6 +27,9 @@ struct BlockchainSettingsView: View {
                     if let mayaChainItem = viewModel.mayaChainItem {
                         ItemView(item: mayaChainItem)
                     }
+                    if let cosmosItem = viewModel.cosmosItem {
+                        ItemView(item: cosmosItem)
+                    }
                 }
             }
             .padding(EdgeInsets(top: .margin12, leading: .margin16, bottom: .margin32, trailing: .margin16))

@@ -237,11 +237,52 @@ struct ThorChainKitManagerTests {
         #expect(!Self.hasSigner(wrapper))
     }
 
-    // a watched address belongs to one network; the other manager cannot derive it and stops before touching endpoints
+    @Test func cosmosWatchAccountStartsOnCosmosWithoutSigner() throws {
+        let manager = ThorChainKitManager(endpointProvider: StaticThorChainEndpointProvider(), network: .cosmosMainnet)
+        let account = Self.watchAccount(id: "cosmos-watch", type: .cosmosAddress(address: Self.cosmosVector))
+
+        let wrapper = try manager.thorChainKitWrapper(account: account)
+
+        #expect(wrapper.thorChainKit.address.raw == Self.cosmosVector)
+        #expect(!Self.hasSigner(wrapper))
+    }
+
+    // Standard BIP-39 test mnemonic must derive SLIP-44 coin type 118 for BOTH the kit address and the
+    // stored Signer on .cosmosMainnet (distinct from coin type 931 on THORChain/Maya).
+    @Test func cosmosMnemonicDerivesCoinType118AddressAndSigner() throws {
+        let manager = ThorChainKitManager(endpointProvider: StaticThorChainEndpointProvider(), network: .cosmosMainnet)
+        let words = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+            .split(separator: " ")
+            .map(String.init)
+        let account = Account(
+            id: "cosmos-bip39-vector",
+            level: 0,
+            name: "Cosmos Vector",
+            type: .mnemonic(words: words, salt: "", bip39Compliant: true),
+            origin: .restored,
+            backedUp: true,
+            fileBackedUp: false
+        )
+
+        let wrapper = try manager.thorChainKitWrapper(account: account)
+
+        #expect(wrapper.thorChainKit.address.raw == Self.cosmosVector)
+        let storedSigner = Mirror(reflecting: wrapper).children.first { $0.label == "signer" }?.value as? ThorChainKit.Signer
+        let signer = try #require(storedSigner)
+        let expectedPubKeyHex = "024f4e2ad99c34d60b9ba6283c9431a8418af8673212961f97a77b6377fcd05b62"
+        let actualPubKeyHex = signer.compressedPublicKey.map { String(format: "%02x", $0) }.joined()
+        #expect(actualPubKeyHex == expectedPubKeyHex)
+    }
+
+    // a watched address belongs to one network; the other managers cannot derive it and stop before touching endpoints
     @Test func watchAccountOfOtherNetworkFailsBeforeFactoryAccess() {
         let accounts = [
             (ThorChainKitManager(endpointProvider: FailingThorChainEndpointProvider(), network: .mayaMainnet), Self.watchAccount(id: "thor-in-maya", type: .thorChainAddress(address: Self.thorVector))),
             (ThorChainKitManager(endpointProvider: FailingThorChainEndpointProvider()), Self.watchAccount(id: "maya-in-thor", type: .mayaChainAddress(address: Self.mayaVector))),
+            (ThorChainKitManager(endpointProvider: FailingThorChainEndpointProvider(), network: .cosmosMainnet), Self.watchAccount(id: "thor-in-cosmos", type: .thorChainAddress(address: Self.thorVector))),
+            (ThorChainKitManager(endpointProvider: FailingThorChainEndpointProvider(), network: .cosmosMainnet), Self.watchAccount(id: "maya-in-cosmos", type: .mayaChainAddress(address: Self.mayaVector))),
+            (ThorChainKitManager(endpointProvider: FailingThorChainEndpointProvider()), Self.watchAccount(id: "cosmos-in-thor", type: .cosmosAddress(address: Self.cosmosVector))),
+            (ThorChainKitManager(endpointProvider: FailingThorChainEndpointProvider(), network: .mayaMainnet), Self.watchAccount(id: "cosmos-in-maya", type: .cosmosAddress(address: Self.cosmosVector))),
         ]
 
         for (manager, account) in accounts {
@@ -272,6 +313,8 @@ struct ThorChainKitManagerTests {
     private static let thorVector = "thor1le9eykyndunax8k24w8fykd8ndx35w2h27c008"
     // the same key under the Maya hrp
     private static let mayaVector = "maya1le9eykyndunax8k24w8fykd8ndx35w2h2fxreh"
+    // Standard BIP-39 12-word "abandon ... about" test vector at m/44'/118'/0'/0/0
+    private static let cosmosVector = "cosmos19rl4cm2hmr8afy4kldpxz3fka4jguq0auqdal4"
 
     // SendQuote has no public initializer, so a send cannot be driven offline; the stored signer is read instead
     private static func hasSigner(_ wrapper: ThorChainKitWrapper) -> Bool {

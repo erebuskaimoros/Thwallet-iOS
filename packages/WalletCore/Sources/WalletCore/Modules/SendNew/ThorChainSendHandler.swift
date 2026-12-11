@@ -47,10 +47,17 @@ final class ThorChainSendHandler: SendHandler, ISendHandler {
         do {
             let denom: ThorChainKit.Denom
             switch token.type {
-            case .native: denom = token.blockchainType == .mayaChain ? .cacao : .rune
+            case .native:
+                switch token.blockchainType {
+                case .mayaChain: denom = .cacao
+                case .cosmos: denom = .uatom
+                default: denom = .rune
+                }
             // Never fall back to the native coin on a malformed reference — that would send the wrong asset.
             case let .thorChainAsset(rawDenom):
-                guard let parsed = try? ThorChainKit.Denom(rawValue: rawDenom) else { throw SendError.invalidData }
+                guard token.blockchainType == .thorChain,
+                      let parsed = try? ThorChainKit.Denom(rawValue: rawDenom)
+                else { throw SendError.invalidData }
                 denom = parsed
             default: throw SendError.invalidData
             }

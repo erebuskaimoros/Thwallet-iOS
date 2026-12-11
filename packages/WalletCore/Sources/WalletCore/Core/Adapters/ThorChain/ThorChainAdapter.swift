@@ -15,7 +15,8 @@ final class ThorChainAdapter: IAdapter, IBalanceAdapter, IDepositAdapter {
     // refresh runs off a task and the fee is read from wherever a screen asks, so the
     // two are kept apart by a lock rather than by hoping they never overlap.
     private let feeLock = NSLock()
-    // NativeTransactionFee node constant: 0.02 RUNE (1e8) / 0.2 CACAO (1e10)
+    // Fallback fee before estimateFee() resolves:
+    // 0.02 RUNE (1e8) / 0.2 CACAO (1e10) / 0.005 ATOM (5_000 uatom, 1e6)
     private var storedFee: BigUInt
     private var feeTask: Task<Void, Never>?
 
@@ -28,7 +29,11 @@ final class ThorChainAdapter: IAdapter, IBalanceAdapter, IDepositAdapter {
         self.thorChainKitWrapper = thorChainKitWrapper
         let network = thorChainKitWrapper.thorChainKit.network
         self.denom = denom ?? network.nativeDenom
-        storedFee = network.chain == .maya ? 2_000_000_000 : 2_000_000
+        switch network.chain {
+        case .thor: storedFee = 2_000_000
+        case .maya: storedFee = 2_000_000_000
+        case .cosmos: storedFee = 5_000
+        }
     }
 
     private var decimals: Int {
@@ -43,11 +48,20 @@ final class ThorChainAdapter: IAdapter, IBalanceAdapter, IDepositAdapter {
         balanceData(baseUnits: cachedFee).available
     }
 
+    /// Fetches a live fee estimate from the kit (e.g. Cosmos Hub `x/feemarket` gas price),
+    /// refreshes `storedFee` when available, and returns the updated fee or the cached fallback.
+    func refreshFee() async -> Decimal {
+        if let liveFee = try? await thorChainKitWrapper.thorChainKit.estimateFee() {
+            cachedFee = liveFee
+        }
+        return fee
+    }
+
     var availableBalance: Decimal {
         balanceData.available
     }
 
-    // Native-coin balance backing the fee: RUNE on THORChain, CACAO on Maya
+    // Native-coin balance backing the fee: RUNE on THORChain, CACAO on Maya, ATOM on Cosmos Hub
     var runeAvailableBalance: Decimal {
         balanceData(baseUnits: thorChainKitWrapper.thorChainKit.balance(denom: nativeDenom)).available
     }

@@ -965,11 +965,23 @@ struct ThorChainAggregatorV3Tests {
             )
         }
 
-        // Non-thorchain_deposit route -> noTransactionData
+        // Transfer route -> bank send to validated sell-chain deposit address carrying optional memo
+        let thorTransfer = try USwapThorChainFinalQuoteBuilder.resolveKind(
+            tokenIn: rune,
+            execution: .transfer(chain: "THOR", depositAddress: validThorVault, amount: 1, attachment: .text(memo), unsignedTx: nil)
+        )
+        #expect(thorTransfer.memo == memo)
+        if case let .send(recipient) = thorTransfer.kind {
+            #expect(recipient.raw == validThorVault)
+        } else {
+            Issue.record("Expected Bank Send for transfer route on THORChain")
+        }
+
+        // Unsupported signedTransaction execution -> noTransactionData
         #expect(throws: USwapMultiSwapProvider.SwapError.noTransactionData) {
             _ = try USwapThorChainFinalQuoteBuilder.resolveKind(
                 tokenIn: rune,
-                execution: .transfer(chain: "THOR", depositAddress: validThorVault, amount: 1, attachment: .text(memo), unsignedTx: nil)
+                execution: .signedTransaction(chain: "THOR", transactions: [], approval: nil)
             )
         }
     }

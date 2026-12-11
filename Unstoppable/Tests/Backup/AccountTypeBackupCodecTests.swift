@@ -32,6 +32,7 @@ struct AccountTypeBackupCodecTests {
             .nearAddress: "near_address",
             .thorChainAddress: "thorchain_address",
             .mayaChainAddress: "mayachain_address",
+            .cosmosAddress: "cosmos_address",
             .hdExtendedKey: "hd_extended_key",
             .btcAddress: "bitcoin_address",
             .moneroWatchAccount: "monero_watch_account",
@@ -52,6 +53,7 @@ struct AccountTypeBackupCodecTests {
         #expect(try decodeAbstract("btc_address_key") == .btcAddress)
         #expect(try decodeAbstract("thorchain_address") == .thorChainAddress)
         #expect(try decodeAbstract("mayachain_address") == .mayaChainAddress)
+        #expect(try decodeAbstract("cosmos_address") == .cosmosAddress)
         #expect(throws: (any Error).self) { try decodeAbstract("unknown_address") }
     }
 
@@ -196,17 +198,25 @@ struct AccountTypeBackupCodecTests {
 
     // Android stores the address as typed; it comes back in the kit's lowercase form, and anything
     // that is not an address of that chain skips the account
-    @Test func readsThorAndMayaAddressesInCanonicalForm() throws {
+    @Test func readsThorMayaAndCosmosAddressesInCanonicalForm() throws {
         let thor = "thor1le9eykyndunax8k24w8fykd8ndx35w2h27c008"
         let maya = "maya1le9eykyndunax8k24w8fykd8ndx35w2h2fxreh"
+        let cosmos = "cosmos19rl4cm2hmr8afy4kldpxz3fka4jguq0auqdal4"
 
         #expect(try decoded(thor.uppercased().hs.data, .thorChainAddress).accountType == .thorChainAddress(address: thor))
         #expect(try decoded(maya.hs.data, .mayaChainAddress).accountType == .mayaChainAddress(address: maya))
+        #expect(try decoded(cosmos.uppercased().hs.data, .cosmosAddress).accountType == .cosmosAddress(address: cosmos))
         #expect(String(decoding: AccountTypeBackupCodec.data(accountType: .thorChainAddress(address: thor), moneroHeight: 0), as: UTF8.self) == thor)
+        #expect(String(decoding: AccountTypeBackupCodec.data(accountType: .cosmosAddress(address: cosmos), moneroHeight: 0), as: UTF8.self) == cosmos)
 
         #expect(AccountTypeBackupCodec.decode(data: maya.hs.data, type: .thorChainAddress) == nil)
+        #expect(AccountTypeBackupCodec.decode(data: cosmos.hs.data, type: .thorChainAddress) == nil)
         #expect(AccountTypeBackupCodec.decode(data: thor.hs.data, type: .mayaChainAddress) == nil)
+        #expect(AccountTypeBackupCodec.decode(data: cosmos.hs.data, type: .mayaChainAddress) == nil)
+        #expect(AccountTypeBackupCodec.decode(data: thor.hs.data, type: .cosmosAddress) == nil)
+        #expect(AccountTypeBackupCodec.decode(data: maya.hs.data, type: .cosmosAddress) == nil)
         #expect(AccountTypeBackupCodec.decode(data: "garbage".hs.data, type: .thorChainAddress) == nil)
+        #expect(AccountTypeBackupCodec.decode(data: "garbage".hs.data, type: .cosmosAddress) == nil)
     }
 
     // Android writes the account id as UTF-8, implicit (64 hex) and named alike

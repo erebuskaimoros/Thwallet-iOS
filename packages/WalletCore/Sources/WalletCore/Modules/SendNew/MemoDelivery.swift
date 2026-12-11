@@ -52,9 +52,9 @@ public extension BlockchainType {
         // and Solana handlers drop it before it reaches the transaction.
         case .ethereum, .binanceSmartChain, .polygon, .avalanche, .optimism, .arbitrumOne,
              .gnosis, .fantom, .base, .zkSync, .robinhood, .arc, .tron, .solana: .none
-        // Public payloads: a TON comment, a Stellar text memo and a THORChain memo are all plainly
+        // Public payloads: a TON comment, a Stellar text memo and a THORChain/Maya/Cosmos memo are all plainly
         // readable on-chain.
-        case .ton, .stellar, .thorChain, .mayaChain: .onChainPublic
+        case .ton, .stellar, .thorChain, .mayaChain, .cosmos: .onChainPublic
         // The XRP send form offers no memo (Android XrpChainPlugin): the recipient-facing field on
         // XRP is the Payment's DestinationTag, which has its own input. Deposits carry the
         // provider's tag there: USwapXrpFinalQuoteBuilder, XrpPreSendHandler's attachment
@@ -76,7 +76,7 @@ public extension BlockchainType {
         case .stellar: 28
         case .zcash: 512
         case .ton, .monero, .zano: 120
-        case .thorChain, .mayaChain: 250
+        case .thorChain, .mayaChain, .cosmos: 250
         case .near: 256
         case .ethereum, .binanceSmartChain, .polygon, .avalanche, .optimism, .arbitrumOne,
              .gnosis, .fantom, .base, .zkSync, .robinhood, .arc, .tron, .solana, .xrp, .unsupported: nil
@@ -90,7 +90,7 @@ public extension BlockchainType {
     var memoRidesOpReturn: Bool {
         switch self {
         case .bitcoin, .bitcoinCash, .ecash, .litecoin, .dash, .dogecoin: true
-        case .zcash, .monero, .zano, .ton, .stellar, .thorChain, .mayaChain, .near, .xrp,
+        case .zcash, .monero, .zano, .ton, .stellar, .thorChain, .mayaChain, .cosmos, .near, .xrp,
              .ethereum, .binanceSmartChain, .polygon, .avalanche, .optimism, .arbitrumOne,
              .gnosis, .fantom, .base, .zkSync, .robinhood, .arc, .tron, .solana, .unsupported: false
         }

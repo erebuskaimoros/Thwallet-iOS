@@ -18,7 +18,9 @@ class ThorChainSwapFinalQuote: SwapFinalQuote {
         memo: String,
         fee: Decimal?,
         transactionError: Error?,
-        toAddress: String
+        toAddress: String,
+        depositAddress: String? = nil,
+        providerSwapId: String? = nil
     ) {
         self.amountIn = amountIn
         self.kind = kind
@@ -31,7 +33,9 @@ class ThorChainSwapFinalQuote: SwapFinalQuote {
             recipient: recipient,
             estimatedTime: estimatedTime,
             transactionError: transactionError,
-            toAddress: toAddress
+            toAddress: toAddress,
+            depositAddress: depositAddress,
+            providerSwapId: providerSwapId
         )
     }
 
@@ -44,7 +48,13 @@ class ThorChainSwapFinalQuote: SwapFinalQuote {
     }
 
     override func buildExecutable(tokenIn: Token) -> ISwapExecutable {
-        ThorChainExecutable(token: tokenIn, kind: kind, amount: amountIn, memo: memo)
+        ThorChainExecutable(
+            token: tokenIn,
+            kind: kind,
+            amount: amountIn,
+            memo: memo,
+            maxApprovedFee: tokenIn.blockchainType == .cosmos ? fee : nil
+        )
     }
 
     override func caution(transactionError: Error, baseToken: Token) -> CautionNew? {

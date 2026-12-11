@@ -24,10 +24,13 @@ class BalanceErrorBottomViewModel: ObservableObject {
             sourceType = .zano(blockchain: wallet.token.blockchain)
         } else if wallet.token.blockchainType == .zcash {
             sourceType = .zcash(blockchain: wallet.token.blockchain)
-        } else if wallet.token.blockchainType == .thorChain || wallet.token.blockchainType == .mayaChain {
-            let endpointManager = wallet.token.blockchainType == .mayaChain
-                ? Core.shared.mayaChainEndpointManager
-                : Core.shared.thorChainEndpointManager
+        } else if wallet.token.blockchainType == .thorChain || wallet.token.blockchainType == .mayaChain || wallet.token.blockchainType == .cosmos {
+            let endpointManager: ThorChainEndpointManager
+            switch wallet.token.blockchainType {
+            case .mayaChain: endpointManager = Core.shared.mayaChainEndpointManager
+            case .cosmos: endpointManager = Core.shared.cosmosEndpointManager
+            default: endpointManager = Core.shared.thorChainEndpointManager
+            }
             sourceType = Self.thorChainSourceType(blockchain: wallet.token.blockchain, endpointManager: endpointManager)
         }
 

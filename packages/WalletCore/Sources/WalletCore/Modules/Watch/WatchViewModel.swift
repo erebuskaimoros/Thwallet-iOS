@@ -107,9 +107,10 @@ class WatchViewModel: ObservableObject {
         addressParserChain.append(handlers: AddressParserFactory.parserChainHandlers(blockchainType: .tron))
         addressParserChain.append(handlers: AddressParserFactory.parserChainHandlers(blockchainType: .ton))
         // bech32 with a checksum goes before Solana: its base58-to-32-bytes check alone accepts about
-        // one in twelve thor1/maya1 addresses (Android WatchAddressModule keeps Solana last too)
+        // one in twelve thor1/maya1/cosmos1 addresses (Android WatchAddressModule keeps Solana last too)
         addressParserChain.append(handlers: AddressParserFactory.parserChainHandlers(blockchainType: .thorChain))
         addressParserChain.append(handlers: AddressParserFactory.parserChainHandlers(blockchainType: .mayaChain))
+        addressParserChain.append(handlers: AddressParserFactory.parserChainHandlers(blockchainType: .cosmos))
         addressParserChain.append(handlers: AddressParserFactory.parserChainHandlers(blockchainType: .solana))
         addressParserChain.append(handlers: AddressParserFactory.parserChainHandlers(blockchainType: .stellar))
         addressParserChain.append(handlers: AddressParserFactory.parserChainHandlers(blockchainType: .xrp))
@@ -217,6 +218,8 @@ class WatchViewModel: ObservableObject {
                     accountType = try .thorChainAddress(address: ThorChainKit.Address(address.raw, network: .mainnet).raw)
                 case .mayaChain:
                     accountType = try .mayaChainAddress(address: ThorChainKit.Address(address.raw, network: .mayaMainnet).raw)
+                case .cosmos:
+                    accountType = try .cosmosAddress(address: ThorChainKit.Address(address.raw, network: .cosmosMainnet).raw)
                 case .monero:
                     (state, viewKeyCaution) = moneroParser.parseAndValidate(
                         address: address, viewKey: viewKey, forceRequiredFields: forceRequiredFields
@@ -288,6 +291,9 @@ class WatchViewModel: ObservableObject {
 
         case .mayaChainAddress:
             tokenQueries = BlockchainType.mayaChain.nativeTokenQueries
+
+        case .cosmosAddress:
+            tokenQueries = BlockchainType.cosmos.nativeTokenQueries
 
         case let .hdExtendedKey(key):
             guard case .public = key else {

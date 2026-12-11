@@ -76,7 +76,7 @@ final class ThorChainEndpointManager {
     }
 
     var backup: EndpointBackup {
-        .init(familyId: try? endpointFamily().id)
+        .init(familyId: try? endpointFamily().id, blockchainTypeId: blockchainType.uid)
     }
 
     func setCurrent(endpointFamily: ThorChainKit.EndpointFamilyDescriptor) throws {
@@ -90,7 +90,8 @@ final class ThorChainEndpointManager {
     }
 
     func restore(backup: EndpointBackup) {
-        guard let familyId = backup.familyId,
+        guard backup.blockchainTypeId == blockchainType.uid,
+              let familyId = backup.familyId,
               let endpointFamily = try? endpointFamilies().first(where: { $0.id == familyId })
         else {
             return
@@ -111,19 +112,22 @@ extension ThorChainEndpointManager {
     // and the selected node survives a cross-platform restore.
     struct EndpointBackup: Codable {
         let familyId: String?
+        let blockchainTypeId: String
 
-        init(familyId: String?) {
+        init(familyId: String?, blockchainTypeId: String = BlockchainType.thorChain.uid) {
             self.familyId = familyId
+            self.blockchainTypeId = blockchainTypeId
         }
 
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             familyId = try container.decodeIfPresent(String.self, forKey: .name)
+            blockchainTypeId = try container.decodeIfPresent(String.self, forKey: .blockchainTypeId) ?? BlockchainType.thorChain.uid
         }
 
         func encode(to encoder: Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
-            try container.encode(familyId == "Mayanode" ? BlockchainType.mayaChain.uid : BlockchainType.thorChain.uid, forKey: .blockchainTypeId)
+            try container.encode(blockchainTypeId, forKey: .blockchainTypeId)
             try container.encodeIfPresent(familyId, forKey: .name)
         }
 

@@ -2,10 +2,15 @@ import Foundation
 import MarketKit
 import ThorChainKit
 
-// RUNE / CACAO / THORChain-token / secured-asset sells on a thorchain_deposit route. A
-// settlement-native sell (the server names no vault, `delivery.kind == "cosmos_memo"`) is a
-// MsgDeposit of the sell amount carrying the memo; only when the server names an inbound vault
-// is it a bank send to that vault, carrying the memo.
+// RUNE / CACAO / THORChain-token / secured-asset / GAIA.ATOM sells on `thorchain_deposit` and
+// `transfer` routes (plus transfer previews carrying an `input.deposit` stub).
+// - On a `thorchain_deposit` route: a settlement-native sell with no vault (`delivery.kind ==
+//   "cosmos_memo"`) is a `MsgDeposit` carrying the memo; a route naming an inbound vault is a bank
+//   send to that vault carrying the memo. Standard Cosmos Hub (`GAIA.ATOM`) has no `MsgDeposit`
+//   and MUST always carry a canonical lowercase `cosmos1...` `inboundAddress` with
+//   `delivery.kind == "cosmos_memo"`.
+// - On a `transfer` route (or stubbed transfer preview): a plain bank send to the strictly
+//   validated sell-chain `depositAddress`, carrying any validated optional text memo attachment.
 final class USwapThorChainFinalQuoteBuilder: USwapFinalQuoteBuilder {
     private static let cosmosMemoDeliveryKind = "cosmos_memo"
 
@@ -16,22 +21,37 @@ final class USwapThorChainFinalQuoteBuilder: USwapFinalQuoteBuilder {
     }
 
     func supports(input: USwapFinalQuoteFactory.Input) -> Bool {
-        input.tokenIn.blockchainType == .thorChain || input.tokenIn.blockchainType == .mayaChain
+        switch input.tokenIn.blockchainType {
+        case .thorChain, .mayaChain:
+            return true
+        case .cosmos:
+            return input.tokenIn.type.isNative
+        default:
+            return false
+        }
     }
 
     func build(input: USwapFinalQuoteFactory.Input) async throws -> SwapFinalQuote {
-        // Only a thorchain_deposit route is executable on these chains; the memo was validated by
-        // USwapMultiSwapProvider before the builder runs.
-        let (kind, memo) = try Self.resolveKind(tokenIn: input.tokenIn, execution: input.response.execution)
+        let (kind, memo) = try Self.resolveKind(
+            tokenIn: input.tokenIn,
+            execution: input.response.execution,
+            deposit: input.deposit
+        )
 
         let adapter = adapterManager.adapter(for: input.tokenIn) as? ThorChainAdapter
+        let fee: Decimal?
+        if let adapter {
+            fee = await adapter.refreshFee()
+        } else {
+            fee = nil
+        }
 
         // The fee is always paid in the chain's native coin, on top of the amount swapped.
         var transactionError: Error?
-        if let adapter {
+        if let adapter, let fee {
             let insufficient = adapter.isNativeCoin
-                ? input.amountIn + adapter.fee > adapter.availableBalance
-                : input.amountIn > adapter.availableBalance || adapter.fee > adapter.runeAvailableBalance
+                ? input.amountIn + fee > adapter.availableBalance
+                : input.amountIn > adapter.availableBalance || fee > adapter.runeAvailableBalance
             if insufficient {
                 transactionError = ThorChainKit.SendError.insufficientBalance
             }
@@ -45,42 +65,133 @@ final class USwapThorChainFinalQuoteBuilder: USwapFinalQuoteBuilder {
             estimatedTime: input.response.estimatedTime,
             kind: kind,
             memo: memo,
-            fee: adapter?.fee,
+            fee: fee,
             transactionError: transactionError,
-            toAddress: input.destinationAddress
+            toAddress: input.destinationAddress,
+            depositAddress: input.response.execution?.depositAddress,
+            providerSwapId: input.providerSwapId
         )
     }
 
-    // How a settlement-chain sell (RUNE, TCY, RUJI, secured asset, CACAO) executes a
-    // `thorchain_deposit` route (matching Android `ThorChainDepositRoute.settlementTransfer`):
-    // - A route naming an inbound vault (e.g. Maya's THORChain inbound for RUNE, even when
-    //   `delivery.kind == "cosmos_memo"`) is a bank send to that vault carrying the memo.
-    // - A route naming no vault is a `MsgDeposit` on the chain itself, and MUST carry
-    //   `delivery.kind == "cosmos_memo"` (any other delivery without a vault is contradictory).
+    // How a Cosmos-family sell (RUNE, TCY, RUJI, secured asset, CACAO, or GAIA.ATOM) executes:
+    // - `thorchain_deposit`:
+    //   * `execution.chain` (when non-empty) must match `tokenIn.blockchainType`.
+    //   * A route naming an inbound vault is a bank send to that strictly validated canonical
+    //     lowercase Bech32 vault carrying the memo.
+    //   * A route naming no vault (`""`) is a `MsgDeposit` on THOR/MAYA with `cosmos_memo`
+    //     delivery (never allowed on Cosmos Hub).
+    // - `transfer` (and `execution == nil` transfer previews with `input.deposit` stub):
+    //   * `execution.chain` (when non-empty) must match `tokenIn.blockchainType`.
+    //   * Strictly validates `depositAddress` for the sell chain (no surrounding whitespace,
+    //     canonical lowercase Bech32) and optional text memo via `Attachment.memo`.
+    //   * Builds `.send(recipient: depositAddress, memo: memo)`.
     static func resolveKind(
         tokenIn: Token,
-        execution: USwapMultiSwapApi.Execution?
+        execution: USwapMultiSwapApi.Execution?,
+        deposit: USwapFinalQuoteFactory.Input.Deposit? = nil
     ) throws -> (kind: ThorChainExecutable.Kind, memo: String) {
-        guard case let .thorchainDeposit(_, inboundAddress, memo, delivery, _, _, _, _) = execution else {
-            throw USwapMultiSwapProvider.SwapError.noTransactionData
+        let network: ThorChainKit.Network
+        switch tokenIn.blockchainType {
+        case .thorChain:
+            network = .mainnet
+        case .mayaChain:
+            network = .mayaMainnet
+        case .cosmos:
+            guard tokenIn.type.isNative else {
+                throw USwapMultiSwapProvider.SwapError.unsupportedTokenIn
+            }
+            network = .cosmosMainnet
+        default:
+            throw USwapMultiSwapProvider.SwapError.unsupportedTokenIn
         }
 
+        switch execution {
+        case let .thorchainDeposit(chain, inboundAddress, memo, delivery, _, _, _, _)?:
+            try Self.validateExecutionChain(chain, tokenIn: tokenIn)
+
+            guard !memo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw USwapMultiSwapProvider.SwapError.invalidTransactionData
+            }
+
+            if tokenIn.blockchainType == .cosmos {
+                guard delivery.kind == Self.cosmosMemoDeliveryKind else {
+                    throw USwapMultiSwapProvider.SwapError.invalidTransactionData
+                }
+            }
+
+            if !inboundAddress.isEmpty {
+                let recipient = try Self.strictCanonicalAddress(inboundAddress, network: network)
+                return (.send(recipient: recipient), memo)
+            }
+
+            guard tokenIn.blockchainType != .cosmos, delivery.kind == Self.cosmosMemoDeliveryKind else {
+                throw USwapMultiSwapProvider.SwapError.invalidTransactionData
+            }
+
+            return try (.deposit(asset: Self.asset(token: tokenIn, network: network)), memo)
+
+        case let .transfer(chain, depositAddress, _, attachment, _)?:
+            try Self.validateExecutionChain(chain, tokenIn: tokenIn)
+            let recipient = try Self.strictCanonicalAddress(depositAddress, network: network)
+            let memo = try Self.resolveTransferMemo(attachment: attachment, blockchainType: tokenIn.blockchainType)
+            return (.send(recipient: recipient), memo)
+
+        case nil:
+            guard let deposit else {
+                throw USwapMultiSwapProvider.SwapError.noTransactionData
+            }
+            let recipient = try Self.strictCanonicalAddress(deposit.address, network: network)
+            let memo = try Self.resolveTransferMemo(attachment: deposit.attachment, blockchainType: tokenIn.blockchainType)
+            return (.send(recipient: recipient), memo)
+
+        case .signedTransaction?:
+            throw USwapMultiSwapProvider.SwapError.noTransactionData
+        }
+    }
+
+    private static func validateExecutionChain(_ chain: String, tokenIn: Token) throws {
+        guard !chain.isEmpty else { return }
+        guard chain == chain.trimmingCharacters(in: .whitespacesAndNewlines),
+              USwapAssetRepository.blockchainType(forChain: chain) == tokenIn.blockchainType
+        else {
+            throw USwapMultiSwapProvider.SwapError.invalidTransactionData
+        }
+    }
+
+    private static func strictCanonicalAddress(
+        _ raw: String,
+        network: ThorChainKit.Network
+    ) throws -> ThorChainKit.Address {
+        guard !raw.isEmpty,
+              raw == raw.trimmingCharacters(in: .whitespacesAndNewlines),
+              raw == raw.lowercased()
+        else {
+            throw USwapMultiSwapProvider.SwapError.invalidTransactionData
+        }
+        let address = try ThorChainKit.Address(raw, network: network)
+        guard address.raw == raw else {
+            throw USwapMultiSwapProvider.SwapError.invalidTransactionData
+        }
+        return address
+    }
+
+    private static func resolveTransferMemo(
+        attachment: USwapMultiSwapApi.Attachment?,
+        blockchainType: BlockchainType
+    ) throws -> String {
+        guard let attachment else {
+            return ""
+        }
+        guard let memo = try USwapMultiSwapApi.Attachment.memo(attachment, memoType: blockchainType.memoType) else {
+            throw USwapMultiSwapProvider.SwapError.invalidTransactionData
+        }
         guard !memo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw USwapMultiSwapProvider.SwapError.invalidTransactionData
         }
-
-        let trimmedInbound = inboundAddress.trimmingCharacters(in: .whitespacesAndNewlines)
-        let network: ThorChainKit.Network = tokenIn.blockchainType == .mayaChain ? .mayaMainnet : .mainnet
-
-        if !trimmedInbound.isEmpty {
-            return try (.send(recipient: ThorChainKit.Address(trimmedInbound, network: network)), memo)
-        }
-
-        guard delivery.kind == Self.cosmosMemoDeliveryKind else {
+        if let maxBytes = blockchainType.memoMaxBytes, memo.utf8.count > maxBytes {
             throw USwapMultiSwapProvider.SwapError.invalidTransactionData
         }
-
-        return try (.deposit(asset: Self.asset(token: tokenIn, network: network)), memo)
+        return memo
     }
 
     // The sold token's asset notation: the settlement coin for the native token, otherwise the

@@ -103,6 +103,8 @@ struct USwapAssetMappingTests {
             ("thorchain-1", .thorChain),
             ("MAYA", .mayaChain),
             ("mayachain-mainnet-v1", .mayaChain),
+            ("GAIA", .cosmos),
+            ("cosmoshub-4", .cosmos),
             ("XLM", .stellar),
             ("XRP", .xrp),
             ("ripple", .xrp),

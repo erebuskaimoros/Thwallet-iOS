@@ -148,6 +148,12 @@ public class AccountStorage {
             }
 
             type = .mayaChainAddress(address: address)
+        case .cosmosAddress:
+            guard let address = record.dataKey else {
+                return nil
+            }
+
+            type = .cosmosAddress(address: address)
         case .hdExtendedKey:
             guard let data = recoverData(id: id, typeName: typeName, keyName: .data) else {
                 return nil
@@ -253,6 +259,9 @@ public class AccountStorage {
             dataKey = address
         case let .mayaChainAddress(address):
             typeName = .mayaChainAddress
+            dataKey = address
+        case let .cosmosAddress(address):
+            typeName = .cosmosAddress
             dataKey = address
         case let .hdExtendedKey(key):
             typeName = .hdExtendedKey
@@ -408,6 +417,7 @@ extension AccountStorage {
         case nearAddress
         case thorChainAddress
         case mayaChainAddress
+        case cosmosAddress = "cosmos_address"
         case hdExtendedKey
         case btcAddress
         case moneroWatchAccount

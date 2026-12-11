@@ -44,7 +44,8 @@ repository made the matching synchronization on its own `upstream-sync` branch.
 | `BitcoinCore.Swift` | `74331848b91ae39e90781872e2006665d3c4abf7` | upstream 3.2.0 (unchanged) |
 | `DogecoinKit.Swift` | `a2e55ec94b406b9323cc6b38adf0f50a67b2b144` | HdWalletKit 1.3.2, HsToolKit 2.0.7 |
 | `EvmKit.Swift` | `3171b644b0cd4b62adea1923cad47a53c8974d2a` | upstream 2.7.0 |
-| `MarketKit.Swift` | `4270a46087932465a44b8218535730ee1a3d4be5` | upstream 3.6.22 |
+| `MarketKit.Swift` | `a91a596dd09930d3b3aa61b881d3734bb3d51247` | upstream 3.6.22 + X-API-Key + Dogecoin/EVM/Cosmos catalogs |
+| `ThorChainKit.Swift` | `7cadf18c6042381497bc0407aa9a2fdb65e832b0` | upstream 1.2.2 + `Network.cosmosMainnet` (GAIA / ATOM) |
 
 EvmKit 2.7.0 lets the app replace the transaction syncer list; the fork keeps
 the RPC-only pending-transaction reconciler across `set(syncers:)`.
@@ -238,7 +239,47 @@ forks are pushed.
     `ethereum-kit-android` **43/43**, `bitcoin-kit-android` `dogecoinkit`
     **93/93** + `litecoinkit` **2/2**, and `market-kit-android` **20/20**.
 
-### Open cross-platform items
+## December 2026 — Cosmos Hub (GAIA / ATOM) support
+
+Added full native Cosmos Hub (`cosmoshub-4`, `GAIA.ATOM`, 6 decimals) wallet
+and THORChain v3 swap (buy & sell) support with cross-platform parity to
+Android (`Wallet`), completing coverage of all 13 external THORChain chains
+plus `THOR` and `XMR`.
+
+- **Kit forks pinned:** `MarketKit.Swift` at
+  `a91a596dd09930d3b3aa61b881d3734bb3d51247` (`BlockchainType.cosmos`,
+  `ThwalletCosmosCatalog` with `decimals = 6`, `CoinSyncer.currentVersion = 5`)
+  and `ThorChainKit.Swift` at `7cadf18c6042381497bc0407aa9a2fdb65e832b0`
+  (`Network.Chain.cosmos`, `Network.cosmosMainnet` with SLIP-44 coin type `118`,
+  HRP `cosmos`, pinned `chainId = "cosmoshub-4"`, `/cosmos.bank.v1beta1.MsgSend`
+  + `AuthInfo.fee.amount`, 7 live-verified `cosmoshub-4` module-account guards,
+  strict vesting `@type` allowlist & canonical unsigned decimal parsing,
+  bounded `/feemarket/v1/gas_prices` `[1_500, 500_000]` uatom rejecting
+  oversized fees to fall back to `5_000 uatom`, and `CosmosRestHistoryProvider`
+  over `/cosmos/tx/v1beta1/txs` with HTTP 429 failover and Bech32 query safety).
+- **App wiring & security hardening (`Wallet-iOS`):**
+  `CosmosEndpointConfigurationProvider` (`PublicNode`, `Polkachu`, `Keplr`,
+  `LavenderFive`), `cosmosKitManager` with held-token auto-enable suppressed on
+  `.cosmos` (native ATOM only), `AccountType.cosmosAddress` persisted and backed
+  up as `"cosmos_address"`, Mintscan explorer links, `ThorChainEndpointManager`
+  `blockchainTypeId` backup scoping, `ThorChainSwapBroadcaster` exact base-unit
+  fee pinning (`maxApprovedFee`) rejecting submit-time fee spikes before
+  signing, strict canonical lowercase `cosmos1...` & `execution.chain`
+  validation in `USwapThorChainFinalQuoteBuilder` (supporting both
+  `thorchain_deposit` `cosmos_memo` and `.transfer` routes while rejecting
+  `MsgDeposit` across every layer), and `SwapProviderResolver` gating `.cosmos`
+  to `THORCHAIN` only (excluded from `MAYACHAIN` and `THORCHAIN_MEMOLESS`).
+- **Verification:** `ThorChainKit.Swift` `swift build --target ThorChainKit` (0
+  errors, 0 warnings) + 60/60 + 121/121 compiled/executed unit tests under
+  Swift 6.3.3 (golden `"abandon ... about"` `m/44'/118'/0'/0/0` →
+  `cosmos19rl4cm2hmr8afy4kldpxz3fka4jguq0auqdal4` matches Android);
+  `Wallet-iOS` 47/47 `.swift` files `swiftc -parse` clean + real WalletCore
+  files compiled and executed against real `MarketKit` and `ThorChainKit`
+  modules under Swift 6.3.3. Full Xcode 26.4 build & `AppTests` (plus
+  `refresh_package_resolved` if `originHash` requires refresh) await GitHub
+  Actions CI after push.
+
+### Open cross-platform items (historical)
 
 - The native THORChain provider refuses a non-transparent ZEC destination on
   iOS (`validateDestination`). Android gained the equivalent guard on
