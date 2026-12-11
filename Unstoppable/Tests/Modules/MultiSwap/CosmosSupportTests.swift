@@ -1,4 +1,5 @@
 import BigInt
+import Combine
 import Foundation
 import MarketKit
 import ObjectMapper
@@ -155,7 +156,7 @@ struct CosmosSupportTests {
             decimals: 8
         )
         let memo = "=:BTC.BTC:\(Self.btcDest):27504/1/0"
-        let delivery = USwapMultiSwapApi.Execution.Delivery(
+        let delivery = USwapMultiSwapApi.Delivery(
             kind: "cosmos_memo",
             router: nil,
             approval: nil,
@@ -352,7 +353,11 @@ struct CosmosSupportTests {
             backedUp: true,
             fileBackedUp: false
         )
-        let broadcaster = ThorChainSwapBroadcaster(account: account)
+        let broadcaster = ThorChainSwapBroadcaster(
+            account: account,
+            activeAccountProvider: { account },
+            clientProvider: { _ in nil }
+        )
         let cosmosVault = try ThorChainKit.Address(Self.vaultAddress, network: .cosmosMainnet)
         let memo = "=:BTC.BTC:\(Self.btcDest):27504/1/0"
 
@@ -375,6 +380,7 @@ struct CosmosSupportTests {
         // Fresh quote nativeFee exceeds maxApprovedFee (5_001 > 5_000) -> MUST throw feeIncreased BEFORE send()
         let increasedClient = StubThorChainSwapClient(quotedNativeFee: BigUInt(5_001))
         let increasedPrepared = ThorChainPrepared(
+            account: account,
             client: increasedClient,
             token: atom,
             kind: .send(recipient: cosmosVault),
@@ -406,6 +412,7 @@ struct CosmosSupportTests {
         for acceptableFee in [BigUInt(5_000), BigUInt(1_500)] {
             let okClient = StubThorChainSwapClient(quotedNativeFee: acceptableFee, txHash: "TX_OK_\(acceptableFee)")
             let okPrepared = ThorChainPrepared(
+                account: account,
                 client: okClient,
                 token: atom,
                 kind: .send(recipient: cosmosVault),
@@ -418,6 +425,350 @@ struct CosmosSupportTests {
             #expect(okClient.sendCalled)
             #expect(result.txHash == "TX_OK_\(acceptableFee)")
         }
+    }
+
+    @Test func transferSwapPreviewCommitSubmitPreservesCosmosFeeCeilingAndRejectsSpike() async throws {
+        let atom = Self.atomToken()
+        let btc = Token(
+            coin: Coin(uid: "bitcoin", name: "Bitcoin", code: "BTC"),
+            blockchain: Blockchain(type: .bitcoin, name: "Bitcoin", explorerUrl: nil),
+            type: .native,
+            decimals: 8
+        )
+        let account = Account(
+            id: "cosmos-transfer-fee-ceiling",
+            level: 0,
+            name: "Cosmos",
+            type: .cosmosAddress(address: Self.userAddress),
+            origin: .restored,
+            backedUp: true,
+            fileBackedUp: false
+        )
+
+        // 1. Fee spike between preview (0.005 ATOM) and commit (0.05 ATOM) -> commit MUST reject with .feeIncreased
+        let previewFee = Decimal(string: "0.005")! // 5_000 uatom
+        let spikedFee = Decimal(string: "0.05")!   // 50_000 uatom
+        var currentFee = previewFee
+        let spikeBuilder = USwapThorChainFinalQuoteBuilder { _ in
+            USwapThorChainFinalQuoteBuilder.AdapterSnapshot(
+                fee: currentFee,
+                isNativeCoin: true,
+                availableBalance: 100,
+                runeAvailableBalance: 100
+            )
+        }
+        let previewResponse = USwapMultiSwapApi.SwapResponse(
+            expectedBuyAmount: 1,
+            minBuyAmount: Decimal(string: "0.99")!,
+            buyAsset: "BTC.BTC",
+            estimatedTime: 60,
+            execution: nil,
+            uuid: nil,
+            approvalSpender: nil,
+            previewToken: "cosmos-preview-1",
+            stubDepositAddress: Self.vaultAddress
+        )
+        let commitResponse = USwapMultiSwapApi.CommitResponse(
+            status: "ok",
+            uuid: "swap-uuid-1",
+            sellAmount: 10,
+            expectedBuyAmount: 1,
+            minBuyAmount: Decimal(string: "0.99")!,
+            expiresAt: nil,
+            replayed: false,
+            execution: .transfer(
+                chain: "GAIA",
+                depositAddress: Self.vaultAddress,
+                amount: 10,
+                attachment: .text("order-ref-1"),
+                unsignedTx: nil
+            )
+        )
+        let spikeProvider = USwapMultiSwapProvider(
+            subProvider: StubCosmosTransferSubProvider(
+                previewResponse: previewResponse,
+                commitResponse: commitResponse,
+                destinationAddress: Self.btcDest
+            ),
+            rateQuoteFactory: USwapRateQuoteFactory(builders: []),
+            finalQuoteFactory: USwapFinalQuoteFactory(builders: [spikeBuilder])
+        )
+
+        let previewQuote = try await spikeProvider.confirmationQuote(
+            multiSwapQuote: MultiSwapQuote(expectedBuyAmount: 1),
+            tokenIn: atom,
+            tokenOut: btc,
+            amountIn: 10,
+            slippage: 1,
+            recipient: nil,
+            transactionSettings: nil
+        )
+        let thorPreview = try #require(previewQuote as? ThorChainSwapFinalQuote)
+        #expect(thorPreview.fee == previewFee)
+        #expect(thorPreview.approvedFee == previewFee)
+
+        // Simulate feemarket spike before commit rebuild
+        currentFee = spikedFee
+        await #expect(throws: ThorChainSwapBroadcasterError.feeIncreased) {
+            _ = try await spikeProvider.commit(finalQuote: previewQuote)
+        }
+
+        // 2. Preview (0.005 ATOM) -> commit at lower fee (0.002 ATOM) preserves original 0.005 ATOM ceiling on executable
+        //    and broadcaster.submit still enforces <= 5_000 uatom (rejecting 5_001 uatom, accepting 5_000 uatom).
+        let loweredFee = Decimal(string: "0.002")! // 2_000 uatom
+        currentFee = previewFee
+        let okProvider = USwapMultiSwapProvider(
+            subProvider: StubCosmosTransferSubProvider(
+                previewResponse: previewResponse,
+                commitResponse: commitResponse,
+                destinationAddress: Self.btcDest
+            ),
+            rateQuoteFactory: USwapRateQuoteFactory(builders: []),
+            finalQuoteFactory: USwapFinalQuoteFactory(builders: [spikeBuilder])
+        )
+        let previewQuote2 = try await okProvider.confirmationQuote(
+            multiSwapQuote: MultiSwapQuote(expectedBuyAmount: 1),
+            tokenIn: atom,
+            tokenOut: btc,
+            amountIn: 10,
+            slippage: 1,
+            recipient: nil,
+            transactionSettings: nil
+        )
+        currentFee = loweredFee
+        let commitment = try await okProvider.commit(finalQuote: previewQuote2)
+        let executable = try #require(commitment.quote.executable(tokenIn: atom) as? ThorChainExecutable)
+        #expect(executable.maxApprovedFee == previewFee)
+
+        let spikeAtSubmitClient = StubThorChainSwapClient(quotedNativeFee: BigUInt(5_001))
+        let spikeBroadcaster = ThorChainSwapBroadcaster(
+            account: account,
+            activeAccountProvider: { account },
+            clientProvider: { wallet in
+                wallet == Wallet(token: atom, account: account) ? spikeAtSubmitClient : nil
+            }
+        )
+        let preparedSpike = try await spikeBroadcaster.prepare(executable)
+        await #expect(throws: ThorChainSwapBroadcasterError.feeIncreased) {
+            _ = try await spikeBroadcaster.submit(preparedSpike)
+        }
+        #expect(!spikeAtSubmitClient.sendCalled)
+
+        let okSubmitClient = StubThorChainSwapClient(quotedNativeFee: BigUInt(5_000), txHash: "COSMOS_TRANSFER_OK")
+        let okBroadcaster = ThorChainSwapBroadcaster(
+            account: account,
+            activeAccountProvider: { account },
+            clientProvider: { wallet in
+                wallet == Wallet(token: atom, account: account) ? okSubmitClient : nil
+            }
+        )
+        let preparedOk = try await okBroadcaster.prepare(executable)
+        let broadcastResult = try await okBroadcaster.submit(preparedOk)
+        #expect(okSubmitClient.sendCalled)
+        #expect(broadcastResult.txHash == "COSMOS_TRANSFER_OK")
+    }
+
+    @Test func broadcasterRejectsAccountSwitchAndResolvesAdapterByConfirmingAccountWallet() async throws {
+        let atom = Self.atomToken()
+        let cosmosVault = try ThorChainKit.Address(Self.vaultAddress, network: .cosmosMainnet)
+        let executable = ThorChainExecutable(
+            token: atom,
+            kind: .send(recipient: cosmosVault),
+            amount: 5,
+            memo: "=:BTC.BTC:\(Self.btcDest):27504/1/0",
+            maxApprovedFee: Decimal(string: "0.005")!
+        )
+        let confirmingAccount = Account(
+            id: "account-a",
+            level: 0,
+            name: "Account A",
+            type: .cosmosAddress(address: Self.userAddress),
+            origin: .restored,
+            backedUp: true,
+            fileBackedUp: false
+        )
+        let otherAccount = Account(
+            id: "account-b",
+            level: 0,
+            name: "Account B",
+            type: .cosmosAddress(address: Self.vaultAddress),
+            origin: .restored,
+            backedUp: true,
+            fileBackedUp: false
+        )
+
+        var activeAccount: Account? = confirmingAccount
+        var queriedWallets = [Wallet]()
+        let clientA = StubThorChainSwapClient(quotedNativeFee: BigUInt(3_000), txHash: "TX_ACCOUNT_A")
+        let broadcaster = ThorChainSwapBroadcaster(
+            account: confirmingAccount,
+            activeAccountProvider: { activeAccount },
+            clientProvider: { wallet in
+                queriedWallets.append(wallet)
+                return wallet == Wallet(token: atom, account: confirmingAccount) ? clientA : nil
+            }
+        )
+
+        // 1. Account switched BEFORE prepare -> rejects with dataMismatch without looking up an adapter
+        activeAccount = otherAccount
+        await #expect(throws: SwapBroadcasterError.dataMismatch) {
+            _ = try await broadcaster.prepare(executable)
+        }
+        #expect(queriedWallets.isEmpty)
+
+        // 2. Active account matches -> resolves explicitly against Wallet(token: atom, account: confirmingAccount)
+        activeAccount = confirmingAccount
+        let prepared = try await broadcaster.prepare(executable)
+        #expect(queriedWallets == [Wallet(token: atom, account: confirmingAccount)])
+
+        // 3. Account switches AFTER prepare and BEFORE submit -> submit rejects with dataMismatch, never calls send()
+        activeAccount = otherAccount
+        await #expect(throws: SwapBroadcasterError.dataMismatch) {
+            _ = try await broadcaster.submit(prepared)
+        }
+        #expect(!clientA.sendCalled)
+
+        // 4. Prepared payload from a different account -> rejected even when activeAccount matches broadcaster
+        activeAccount = confirmingAccount
+        let mismatchedPrepared = ThorChainPrepared(
+            account: otherAccount,
+            client: clientA,
+            token: atom,
+            kind: executable.kind,
+            denom: .uatom,
+            amount: .exact(BigUInt(5_000_000)),
+            memo: executable.memo,
+            maxApprovedFee: executable.maxApprovedFee
+        )
+        await #expect(throws: SwapBroadcasterError.dataMismatch) {
+            _ = try await broadcaster.submit(mismatchedPrepared)
+        }
+        #expect(!clientA.sendCalled)
+
+        // 5. Account switches MID-QUOTE right before send() -> rejected before send() is invoked
+        var midFlightActive: Account? = confirmingAccount
+        let midFlightClient = StubThorChainSwapClient(
+            quotedNativeFee: BigUInt(3_000),
+            txHash: "TX_SHOULD_NOT_SEND",
+            onQuote: { midFlightActive = otherAccount }
+        )
+        let midFlightBroadcaster = ThorChainSwapBroadcaster(
+            account: confirmingAccount,
+            activeAccountProvider: { midFlightActive },
+            clientProvider: { _ in midFlightClient }
+        )
+        let midFlightPrepared = try await midFlightBroadcaster.prepare(executable)
+        await #expect(throws: SwapBroadcasterError.dataMismatch) {
+            _ = try await midFlightBroadcaster.submit(midFlightPrepared)
+        }
+        #expect(!midFlightClient.sendCalled)
+    }
+
+    @Test func preSendHandlerPublishesFeeAdjustedBalanceAndSendHandlerEnforcesBigUIntAffordability() async throws {
+        let atom = Self.atomToken()
+        let stubAdapter = StubThorChainPreSendAdapter(
+            balanceData: BalanceData(balance: Decimal(string: "10")!),
+            fee: Decimal(string: "0.005")!,
+            isNativeCoin: true,
+            runeAvailableBalance: Decimal(string: "10")!
+        )
+        let preSendHandler = ThorChainPreSendHandler(token: atom, adapter: stubAdapter)
+
+        // Initial balance reserves native fee: 10 - 0.005 = 9.995 ATOM
+        #expect(preSendHandler.balance == Decimal(string: "9.995")!)
+
+        // Live balanceDataUpdatedObservable emissions MUST also subtract native fee (and clamp at 0)
+        var cancellables = Set<AnyCancellable>()
+        let stream = AsyncStream<Decimal> { continuation in
+            preSendHandler.balancePublisher
+                .sink { continuation.yield($0) }
+                .store(in: &cancellables)
+        }
+        var iterator = stream.makeAsyncIterator()
+
+        stubAdapter.balanceSubject.onNext(BalanceData(balance: Decimal(string: "12.5")!))
+        let firstEmitted = await iterator.next()
+        #expect(firstEmitted == Decimal(string: "12.495")!)
+
+        stubAdapter.balanceSubject.onNext(BalanceData(balance: Decimal(string: "0.003")!))
+        let clampedEmitted = await iterator.next()
+        #expect(clampedEmitted == 0)
+
+        // Non-native token does NOT deduct native fee from token balance
+        let tokenAdapter = StubThorChainPreSendAdapter(
+            balanceData: BalanceData(balance: Decimal(string: "50")!),
+            fee: Decimal(string: "0.02")!,
+            isNativeCoin: false,
+            runeAvailableBalance: Decimal(string: "1")!
+        )
+        let tokenPreSendHandler = ThorChainPreSendHandler(token: atom, adapter: tokenAdapter)
+        #expect(tokenPreSendHandler.balance == Decimal(string: "50")!)
+        let tokenStream = AsyncStream<Decimal> { continuation in
+            tokenPreSendHandler.balancePublisher
+                .sink { continuation.yield($0) }
+                .store(in: &cancellables)
+        }
+        var tokenIterator = tokenStream.makeAsyncIterator()
+        tokenAdapter.balanceSubject.onNext(BalanceData(balance: Decimal(string: "42")!))
+        let tokenEmitted = await tokenIterator.next()
+        #expect(tokenEmitted == Decimal(string: "42")!)
+
+        // SendHandler confirmation affordability: exact BigUInt arithmetic (amountBaseUnits + nativeFee <= availableBaseUnits)
+        // Exact boundary passes: 9_995_000 + 5_000 == 10_000_000
+        try ThorChainSendHandler.validateAffordability(
+            amountBaseUnits: BigUInt(9_995_000),
+            nativeFee: BigUInt(5_000),
+            availableBaseUnits: BigUInt(10_000_000),
+            nativeAvailableBaseUnits: BigUInt(10_000_000),
+            isNativeCoin: true
+        )
+        // Fee increase makes max send unaffordable: 9_995_000 + 5_001 > 10_000_000 -> insufficientBalance
+        #expect(throws: ThorChainKit.SendError.insufficientBalance) {
+            try ThorChainSendHandler.validateAffordability(
+                amountBaseUnits: BigUInt(9_995_000),
+                nativeFee: BigUInt(5_001),
+                availableBaseUnits: BigUInt(10_000_000),
+                nativeAvailableBaseUnits: BigUInt(10_000_000),
+                isNativeCoin: true
+            )
+        }
+        // Precision beyond IEEE-754 Double (2^53 + 1): exact BigUInt catches a 1-uatom shortfall
+        let beyondDouble = BigUInt(1) << 60
+        #expect(throws: ThorChainKit.SendError.insufficientBalance) {
+            try ThorChainSendHandler.validateAffordability(
+                amountBaseUnits: beyondDouble,
+                nativeFee: BigUInt(1),
+                availableBaseUnits: beyondDouble,
+                nativeAvailableBaseUnits: beyondDouble,
+                isNativeCoin: true
+            )
+        }
+        // Non-native send requires both token balance >= amount and native balance >= nativeFee
+        try ThorChainSendHandler.validateAffordability(
+            amountBaseUnits: BigUInt(100),
+            nativeFee: BigUInt(5_000),
+            availableBaseUnits: BigUInt(100),
+            nativeAvailableBaseUnits: BigUInt(5_000),
+            isNativeCoin: false
+        )
+        #expect(throws: ThorChainKit.SendError.insufficientBalance) {
+            try ThorChainSendHandler.validateAffordability(
+                amountBaseUnits: BigUInt(100),
+                nativeFee: BigUInt(5_001),
+                availableBaseUnits: BigUInt(100),
+                nativeAvailableBaseUnits: BigUInt(5_000),
+                isNativeCoin: false
+            )
+        }
+
+        // Unaffordable ThorChainSendData reports canSend == false
+        let errorSendData = ThorChainSendData(
+            token: atom,
+            baseToken: atom,
+            quote: nil,
+            transactionError: ThorChainKit.SendError.insufficientBalance
+        )
+        #expect(!errorSendData.canSend)
     }
 
     @Test func broadcasterAcceptsCosmosBankSendAndRejectsDeposit() throws {
@@ -715,12 +1066,19 @@ private final class StubThorChainSwapClient: IThorChainSwapClient {
     let isStandardCosmos: Bool
     let quotedNativeFee: BigUInt
     let txHash: String
+    private let onQuote: (() -> Void)?
     private(set) var sendCalled = false
 
-    init(isStandardCosmos: Bool = true, quotedNativeFee: BigUInt, txHash: String = "AABB") {
+    init(
+        isStandardCosmos: Bool = true,
+        quotedNativeFee: BigUInt,
+        txHash: String = "AABB",
+        onQuote: (() -> Void)? = nil
+    ) {
         self.isStandardCosmos = isStandardCosmos
         self.quotedNativeFee = quotedNativeFee
         self.txHash = txHash
+        self.onQuote = onQuote
     }
 
     func quote(
@@ -729,9 +1087,58 @@ private final class StubThorChainSwapClient: IThorChainSwapClient {
         amount _: ThorChainKit.SendAmount,
         memo _: String
     ) async throws -> ThorChainSwapQuotedTransaction {
-        ThorChainSwapQuotedTransaction(nativeFee: quotedNativeFee) {
+        onQuote?()
+        return ThorChainSwapQuotedTransaction(nativeFee: quotedNativeFee) {
             self.sendCalled = true
             return BroadcastResult(txHash: self.txHash, trackingHandle: nil)
         }
     }
+}
+
+private struct StubCosmosTransferSubProvider: USwapSubProvider {
+    let previewResponse: USwapMultiSwapApi.SwapResponse
+    let commitResponse: USwapMultiSwapApi.CommitResponse
+    let destinationAddress: String
+
+    var info: USwapProviderInfo { .near }
+    var syncPublisher: AnyPublisher<Void, Never>? { nil }
+
+    func slippageSupported(tokenIn _: Token, tokenOut _: Token) -> Bool { true }
+    func supports(tokenIn _: Token, tokenOut _: Token) -> Bool { true }
+
+    func rate(input _: USwapRateInput) async throws -> USwapRateResult {
+        throw USwapMultiSwapProvider.SwapError.noRoutes
+    }
+
+    func preview(input _: USwapPreviewInput) async throws -> USwapPreviewResult {
+        USwapPreviewResult(response: previewResponse, refundAddress: nil, destinationAddress: destinationAddress)
+    }
+
+    func commit(previewToken _: String) async throws -> USwapMultiSwapApi.CommitResponse {
+        commitResponse
+    }
+
+    func reportSigned(uuid _: String, inboundTxHash _: String) async throws {}
+    func validateTrustedProvider(tokenIn _: Token, amountIn _: Decimal) async throws -> Bool? { nil }
+    func track(swap: Swap) async throws -> Swap { swap }
+}
+
+private final class StubThorChainPreSendAdapter: IThorChainPreSendAdapter {
+    let stateSubject = PublishSubject<AdapterState>()
+    let balanceSubject = PublishSubject<BalanceData>()
+    var balanceState: AdapterState = .synced
+    var balanceData: BalanceData
+    var fee: Decimal
+    var isNativeCoin: Bool
+    var runeAvailableBalance: Decimal
+
+    init(balanceData: BalanceData, fee: Decimal, isNativeCoin: Bool, runeAvailableBalance: Decimal) {
+        self.balanceData = balanceData
+        self.fee = fee
+        self.isNativeCoin = isNativeCoin
+        self.runeAvailableBalance = runeAvailableBalance
+    }
+
+    var balanceStateUpdatedObservable: Observable<AdapterState> { stateSubject.asObservable() }
+    var balanceDataUpdatedObservable: Observable<BalanceData> { balanceSubject.asObservable() }
 }

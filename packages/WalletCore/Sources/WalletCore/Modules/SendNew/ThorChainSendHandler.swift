@@ -1,3 +1,4 @@
+import BigInt
 import Foundation
 import MarketKit
 import ThorChainKit
@@ -62,9 +63,45 @@ final class ThorChainSendHandler: SendHandler, ISendHandler {
             default: throw SendError.invalidData
             }
             let quote = try await thorChainKitWrapper.quote(to: recipient, amount: amount, memo: memo, denom: denom)
-            return ThorChainSendData(token: token, baseToken: baseToken, quote: quote, transactionError: nil)
+            let isNativeCoin = denom == thorChainKitWrapper.thorChainKit.network.nativeDenom
+            let availableBaseUnits = thorChainKitWrapper.thorChainKit.balance(denom: denom)
+            let nativeAvailableBaseUnits = thorChainKitWrapper.thorChainKit.nativeBalance
+            let transactionError: Error?
+            do {
+                try Self.validateAffordability(
+                    amountBaseUnits: quote.amount,
+                    nativeFee: quote.nativeFee,
+                    availableBaseUnits: availableBaseUnits,
+                    nativeAvailableBaseUnits: nativeAvailableBaseUnits,
+                    isNativeCoin: isNativeCoin
+                )
+                transactionError = nil
+            } catch {
+                transactionError = error
+            }
+            return ThorChainSendData(token: token, baseToken: baseToken, quote: quote, transactionError: transactionError)
         } catch {
             return ThorChainSendData(token: token, baseToken: baseToken, quote: nil, transactionError: error)
+        }
+    }
+
+    static func validateAffordability(
+        amountBaseUnits: BigUInt,
+        nativeFee: BigUInt,
+        availableBaseUnits: BigUInt,
+        nativeAvailableBaseUnits: BigUInt,
+        isNativeCoin: Bool
+    ) throws {
+        if isNativeCoin {
+            guard amountBaseUnits + nativeFee <= availableBaseUnits else {
+                throw ThorChainKit.SendError.insufficientBalance
+            }
+        } else {
+            guard amountBaseUnits <= availableBaseUnits,
+                  nativeFee <= nativeAvailableBaseUnits
+            else {
+                throw ThorChainKit.SendError.insufficientBalance
+            }
         }
     }
 
@@ -81,6 +118,7 @@ extension ThorChainSendHandler: ISendHandlerRefCapturing {
     // Same broadcast path as `send`, returning the on-chain tx hash.
     func sendCapturingRef(data: ISendData) async throws -> String {
         guard let data = data as? ThorChainSendData,
+              data.canSend,
               let quote = data.quote
         else {
             throw SendError.invalidData

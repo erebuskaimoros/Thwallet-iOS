@@ -14,10 +14,32 @@ import ThorChainKit
 final class USwapThorChainFinalQuoteBuilder: USwapFinalQuoteBuilder {
     private static let cosmosMemoDeliveryKind = "cosmos_memo"
 
-    private let adapterManager: AdapterManager
+    struct AdapterSnapshot {
+        let fee: Decimal
+        let isNativeCoin: Bool
+        let availableBalance: Decimal
+        let runeAvailableBalance: Decimal
+    }
+
+    private let resolveAdapter: (Token) async -> AdapterSnapshot?
 
     init(adapterManager: AdapterManager) {
-        self.adapterManager = adapterManager
+        resolveAdapter = { token in
+            guard let adapter = adapterManager.adapter(for: token) as? ThorChainAdapter else {
+                return nil
+            }
+            let fee = await adapter.refreshFee()
+            return AdapterSnapshot(
+                fee: fee,
+                isNativeCoin: adapter.isNativeCoin,
+                availableBalance: adapter.availableBalance,
+                runeAvailableBalance: adapter.runeAvailableBalance
+            )
+        }
+    }
+
+    init(resolveAdapter: @escaping (Token) async -> AdapterSnapshot?) {
+        self.resolveAdapter = resolveAdapter
     }
 
     func supports(input: USwapFinalQuoteFactory.Input) -> Bool {
@@ -38,20 +60,32 @@ final class USwapThorChainFinalQuoteBuilder: USwapFinalQuoteBuilder {
             deposit: input.deposit
         )
 
-        let adapter = adapterManager.adapter(for: input.tokenIn) as? ThorChainAdapter
-        let fee: Decimal?
-        if let adapter {
-            fee = await adapter.refreshFee()
+        let adapterSnapshot = await resolveAdapter(input.tokenIn)
+        let fee = adapterSnapshot?.fee
+
+        // Preserve the user-confirmed Cosmos fee ceiling across transfer-swap commit rebuilds:
+        // fail cleanly if the post-commit refreshed fee spiked above the preview ceiling, and
+        // never raise `maxApprovedFee` above what the user confirmed on screen.
+        let effectiveMaxApprovedFee: Decimal?
+        if input.tokenIn.blockchainType == .cosmos {
+            if let approvedCeiling = input.maxApprovedFee {
+                if let fee {
+                    try ThorChainSwapFinalQuote.validateCosmosFeeCeiling(fee: fee, maxApprovedFee: approvedCeiling)
+                }
+                effectiveMaxApprovedFee = approvedCeiling
+            } else {
+                effectiveMaxApprovedFee = fee
+            }
         } else {
-            fee = nil
+            effectiveMaxApprovedFee = nil
         }
 
         // The fee is always paid in the chain's native coin, on top of the amount swapped.
         var transactionError: Error?
-        if let adapter, let fee {
-            let insufficient = adapter.isNativeCoin
-                ? input.amountIn + fee > adapter.availableBalance
-                : input.amountIn > adapter.availableBalance || fee > adapter.runeAvailableBalance
+        if let adapterSnapshot, let fee {
+            let insufficient = adapterSnapshot.isNativeCoin
+                ? input.amountIn + fee > adapterSnapshot.availableBalance
+                : input.amountIn > adapterSnapshot.availableBalance || fee > adapterSnapshot.runeAvailableBalance
             if insufficient {
                 transactionError = ThorChainKit.SendError.insufficientBalance
             }
@@ -66,6 +100,7 @@ final class USwapThorChainFinalQuoteBuilder: USwapFinalQuoteBuilder {
             kind: kind,
             memo: memo,
             fee: fee,
+            maxApprovedFee: effectiveMaxApprovedFee,
             transactionError: transactionError,
             toAddress: input.destinationAddress,
             depositAddress: input.response.execution?.depositAddress,

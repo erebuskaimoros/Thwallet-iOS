@@ -5,9 +5,21 @@ import MarketKit
 import RxSwift
 import ThorChainKit
 
+protocol IThorChainPreSendAdapter: AnyObject {
+    var balanceState: AdapterState { get }
+    var balanceStateUpdatedObservable: Observable<AdapterState> { get }
+    var balanceData: BalanceData { get }
+    var balanceDataUpdatedObservable: Observable<BalanceData> { get }
+    var fee: Decimal { get }
+    var isNativeCoin: Bool { get }
+    var runeAvailableBalance: Decimal { get }
+}
+
+extension ThorChainAdapter: IThorChainPreSendAdapter {}
+
 final class ThorChainPreSendHandler: PreSendHandler, IPreSendHandler {
     let token: Token
-    private let adapter: ThorChainAdapter
+    private let adapter: any IThorChainPreSendAdapter
     private let stateSubject = PassthroughSubject<AdapterState, Never>()
     private let balanceSubject = PassthroughSubject<Decimal, Never>()
     private let disposeBag = DisposeBag()
@@ -17,32 +29,42 @@ final class ThorChainPreSendHandler: PreSendHandler, IPreSendHandler {
         return ThorChainPreSendHandler(token: wallet.token, adapter: adapter)
     }
 
-    init(token: Token, adapter: ThorChainAdapter) {
+    init(token: Token, adapter: any IThorChainPreSendAdapter) {
         self.token = token
         self.adapter = adapter
         super.init()
         adapter.balanceStateUpdatedObservable
             .observeOn(ConcurrentDispatchQueueScheduler(qos: .userInitiated))
-            .subscribe { [weak self] state in
+            .subscribe(onNext: { [weak self] state in
                 self?.stateSubject.send(state)
-            }
+            })
             .disposed(by: disposeBag)
 
         adapter.balanceDataUpdatedObservable
             .observeOn(ConcurrentDispatchQueueScheduler(qos: .userInitiated))
-            .subscribe { [weak self] balanceData in
-                self?.balanceSubject.send(balanceData.available)
-            }
+            .subscribe(onNext: { [weak self] balanceData in
+                guard let self else { return }
+                self.balanceSubject.send(
+                    Self.spendableBalance(
+                        available: balanceData.available,
+                        fee: self.adapter.fee,
+                        isNativeCoin: self.adapter.isNativeCoin
+                    )
+                )
+            })
             .disposed(by: disposeBag)
     }
 
     var state: AdapterState { adapter.balanceState }
     var statePublisher: AnyPublisher<AdapterState, Never> { stateSubject.eraseToAnyPublisher() }
-    // The fee is charged in RUNE, so only a RUNE send has to leave room for it. This is
-    // the balance the amount is chosen against, and nothing re-reads it before signing.
+    // The fee is charged in the chain's native coin, so only a native send has to leave room
+    // for it. Both `balance` and `balancePublisher` deduct the cached fee so max-send reserves it.
     var balance: Decimal {
-        let available = adapter.balanceData.available
-        return adapter.isNativeCoin ? max(0, available - adapter.fee) : available
+        Self.spendableBalance(available: adapter.balanceData.available, fee: adapter.fee, isNativeCoin: adapter.isNativeCoin)
+    }
+
+    static func spendableBalance(available: Decimal, fee: Decimal, isNativeCoin: Bool) -> Decimal {
+        isNativeCoin ? max(0, available - fee) : available
     }
 
     var balancePublisher: AnyPublisher<Decimal, Never> { balanceSubject.eraseToAnyPublisher() }

@@ -63,7 +63,7 @@ let package = Package(
         .package(url: "https://github.com/horizontalsystems/TonKit.Swift", exact: "1.2.1"),
         .package(
             url: "https://github.com/erebuskaimoros/ThorChainKit.Swift.git",
-            revision: "7cadf18c6042381497bc0407aa9a2fdb65e832b0"
+            revision: "5d9bbc79ccd6916f549376d148d907d0a941094c"
         ),
         .package(url: "https://github.com/horizontalsystems/TronKit.Swift.git", exact: "1.5.2"),
         .package(url: "https://github.com/horizontalsystems/UIExtensions.Swift", exact: "1.0.2"),

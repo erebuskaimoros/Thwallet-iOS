@@ -6,7 +6,12 @@ class ThorChainSwapFinalQuote: SwapFinalQuote {
     private let amountIn: Decimal
     private let kind: ThorChainExecutable.Kind
     private let memo: String
-    private let fee: Decimal?
+    let fee: Decimal?
+    private(set) var maxApprovedFee: Decimal?
+
+    var approvedFee: Decimal? {
+        maxApprovedFee ?? fee
+    }
 
     init(
         amountIn: Decimal,
@@ -17,6 +22,7 @@ class ThorChainSwapFinalQuote: SwapFinalQuote {
         kind: ThorChainExecutable.Kind,
         memo: String,
         fee: Decimal?,
+        maxApprovedFee: Decimal? = nil,
         transactionError: Error?,
         toAddress: String,
         depositAddress: String? = nil,
@@ -26,6 +32,7 @@ class ThorChainSwapFinalQuote: SwapFinalQuote {
         self.kind = kind
         self.memo = memo
         self.fee = fee
+        self.maxApprovedFee = maxApprovedFee
 
         super.init(
             expectedBuyAmount: expectedAmountOut,
@@ -37,6 +44,25 @@ class ThorChainSwapFinalQuote: SwapFinalQuote {
             depositAddress: depositAddress,
             providerSwapId: providerSwapId
         )
+    }
+
+    func enforceApprovedCosmosFeeCeiling(_ approvedCeiling: Decimal) throws {
+        if let fee {
+            try Self.validateCosmosFeeCeiling(fee: fee, maxApprovedFee: approvedCeiling)
+        }
+        maxApprovedFee = approvedCeiling
+    }
+
+    static func validateCosmosFeeCeiling(fee: Decimal, maxApprovedFee: Decimal) throws {
+        guard fee.isFinite, !fee.isNaN, fee > 0,
+              maxApprovedFee.isFinite, !maxApprovedFee.isNaN, maxApprovedFee > 0,
+              fee <= maxApprovedFee,
+              let refreshedBaseUnits = ThorChainSwapBroadcaster.cosmosApprovedFeeBaseUnits(fee),
+              let approvedBaseUnits = ThorChainSwapBroadcaster.cosmosApprovedFeeBaseUnits(maxApprovedFee),
+              refreshedBaseUnits <= approvedBaseUnits
+        else {
+            throw ThorChainSwapBroadcasterError.feeIncreased
+        }
     }
 
     override var canSwap: Bool {
@@ -53,7 +79,7 @@ class ThorChainSwapFinalQuote: SwapFinalQuote {
             kind: kind,
             amount: amountIn,
             memo: memo,
-            maxApprovedFee: tokenIn.blockchainType == .cosmos ? fee : nil
+            maxApprovedFee: tokenIn.blockchainType == .cosmos ? approvedFee : nil
         )
     }
 

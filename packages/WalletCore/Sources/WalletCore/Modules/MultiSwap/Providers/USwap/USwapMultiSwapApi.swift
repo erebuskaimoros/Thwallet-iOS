@@ -189,6 +189,7 @@ public final class USwapMultiSwapApi {
                         method: .get,
                         parameters: [:],
                         encoding: URLEncoding.default,
+                        sessionId: nil,
                         maxRetries: 3
                     )
                     let descriptors = try Self.parseProviderDescriptors(json: json)
@@ -422,7 +423,7 @@ public final class USwapMultiSwapApi {
         method: HTTPMethod,
         parameters: Parameters,
         encoding: ParameterEncoding,
-        sessionId: String?,
+        sessionId: String? = nil,
         maxRetries: Int
     ) async throws -> Any {
         let url = endpoint(path)

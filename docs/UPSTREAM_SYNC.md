@@ -45,7 +45,7 @@ repository made the matching synchronization on its own `upstream-sync` branch.
 | `DogecoinKit.Swift` | `a2e55ec94b406b9323cc6b38adf0f50a67b2b144` | HdWalletKit 1.3.2, HsToolKit 2.0.7 |
 | `EvmKit.Swift` | `3171b644b0cd4b62adea1923cad47a53c8974d2a` | upstream 2.7.0 |
 | `MarketKit.Swift` | `a91a596dd09930d3b3aa61b881d3734bb3d51247` | upstream 3.6.22 + X-API-Key + Dogecoin/EVM/Cosmos catalogs |
-| `ThorChainKit.Swift` | `7cadf18c6042381497bc0407aa9a2fdb65e832b0` | upstream 1.2.2 + `Network.cosmosMainnet` (GAIA / ATOM) |
+| `ThorChainKit.Swift` | `5d9bbc79ccd6916f549376d148d907d0a941094c` | upstream 1.2.2 + `Network.cosmosMainnet` (GAIA / ATOM) |
 
 EvmKit 2.7.0 lets the app replace the transaction syncer list; the fork keeps
 the RPC-only pending-transaction reconciler across `set(syncers:)`.
@@ -249,7 +249,7 @@ plus `THOR` and `XMR`.
 - **Kit forks pinned:** `MarketKit.Swift` at
   `a91a596dd09930d3b3aa61b881d3734bb3d51247` (`BlockchainType.cosmos`,
   `ThwalletCosmosCatalog` with `decimals = 6`, `CoinSyncer.currentVersion = 5`)
-  and `ThorChainKit.Swift` at `7cadf18c6042381497bc0407aa9a2fdb65e832b0`
+  and `ThorChainKit.Swift` at `5d9bbc79ccd6916f549376d148d907d0a941094c`
   (`Network.Chain.cosmos`, `Network.cosmosMainnet` with SLIP-44 coin type `118`,
   HRP `cosmos`, pinned `chainId = "cosmoshub-4"`, `/cosmos.bank.v1beta1.MsgSend`
   + `AuthInfo.fee.amount`, 7 live-verified `cosmoshub-4` module-account guards,

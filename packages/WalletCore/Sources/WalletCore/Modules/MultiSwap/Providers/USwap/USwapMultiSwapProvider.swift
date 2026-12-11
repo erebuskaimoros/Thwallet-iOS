@@ -201,6 +201,9 @@ public final class USwapMultiSwapProvider: IMultiSwapProvider {
             }
         }
         let routeReplay = (multiSwapQuote as? USwapRateResult.Carrying)?.replay as? USwapRouteReplay
+        let previewMaxApprovedFee: Decimal? = tokenIn.blockchainType == .cosmos
+            ? (finalQuote as? ThorChainSwapFinalQuote)?.approvedFee
+            : nil
         finalQuote.providerContext = PreviewContext(
             previewToken: previewToken,
             tokenIn: tokenIn,
@@ -211,7 +214,8 @@ public final class USwapMultiSwapProvider: IMultiSwapProvider {
             destinationAddress: result.destinationAddress,
             refundAddress: result.refundAddress,
             response: result.response,
-            sessionId: routeReplay?.sessionId
+            sessionId: routeReplay?.sessionId,
+            maxApprovedFee: previewMaxApprovedFee
         )
         return finalQuote
     }
@@ -282,6 +286,10 @@ public final class USwapMultiSwapProvider: IMultiSwapProvider {
                 effectiveAmountIn = resolved
             }
 
+            if context.tokenIn.blockchainType == .cosmos, finalQuote is ThorChainSwapFinalQuote, context.maxApprovedFee == nil {
+                throw SwapError.invalidTransactionData
+            }
+
             let response = context.response.merging(commit: commit)
             let instruction = execution.depositInstruction()
 
@@ -296,9 +304,17 @@ public final class USwapMultiSwapProvider: IMultiSwapProvider {
                     recipient: context.recipient,
                     transactionSettings: context.transactionSettings,
                     mevProtectionAllowed: false,
-                    deposit: USwapFinalQuoteFactory.Input.Deposit(instruction: instruction, isStub: false)
+                    deposit: USwapFinalQuoteFactory.Input.Deposit(instruction: instruction, isStub: false),
+                    maxApprovedFee: context.maxApprovedFee
                 )
             )
+
+            if context.tokenIn.blockchainType == .cosmos,
+               let approvedFee = context.maxApprovedFee,
+               let thorQuote = quote as? ThorChainSwapFinalQuote
+            {
+                try thorQuote.enforceApprovedCosmosFeeCeiling(approvedFee)
+            }
 
             // e.g. the real deposit address needs more than the balance allows
             if let error = quote.transactionError {
@@ -459,6 +475,9 @@ extension USwapMultiSwapProvider: ISplitSwapProvider {
 
         finalQuote.refundAddress = result.refundAddress
         finalQuote.minAmountOut = route.minBuyAmount
+        let splitMaxApprovedFee: Decimal? = tokenIn.blockchainType == .cosmos
+            ? (finalQuote as? ThorChainSwapFinalQuote)?.approvedFee
+            : nil
         finalQuote.providerContext = SplitPreviewContext(
             previewToken: previewToken,
             tokenIn: tokenIn,
@@ -470,7 +489,8 @@ extension USwapMultiSwapProvider: ISplitSwapProvider {
             response: response,
             route: route,
             tokenOut: tokenOut,
-            recipients: recipients
+            recipients: recipients,
+            maxApprovedFee: splitMaxApprovedFee
         )
 
         return SplitSwapPreview(quote: finalQuote, outputAmounts: route.outputs.map(\.expectedBuyAmount))
@@ -546,6 +566,10 @@ extension USwapMultiSwapProvider: ISplitSwapProvider {
             expiresAt: commit.expiresAt
         )
 
+        if context.tokenIn.blockchainType == .cosmos, finalQuote is ThorChainSwapFinalQuote, context.maxApprovedFee == nil {
+            throw SwapError.invalidTransactionData
+        }
+
         let quote = try await finalQuoteFactory.build(
             input: .init(
                 tokenIn: context.tokenIn,
@@ -557,9 +581,17 @@ extension USwapMultiSwapProvider: ISplitSwapProvider {
                 recipient: nil,
                 transactionSettings: context.transactionSettings,
                 mevProtectionAllowed: false,
-                deposit: USwapFinalQuoteFactory.Input.Deposit(address: instruction.address, attachment: instruction.attachment, isStub: false)
+                deposit: USwapFinalQuoteFactory.Input.Deposit(address: instruction.address, attachment: instruction.attachment, isStub: false),
+                maxApprovedFee: context.maxApprovedFee
             )
         )
+
+        if context.tokenIn.blockchainType == .cosmos,
+           let approvedFee = context.maxApprovedFee,
+           let thorQuote = quote as? ThorChainSwapFinalQuote
+        {
+            try thorQuote.enforceApprovedCosmosFeeCeiling(approvedFee)
+        }
 
         // e.g. the real deposit address needs more than the balance allows
         if let error = quote.transactionError {
@@ -596,6 +628,7 @@ extension USwapMultiSwapProvider {
         let route: USwapMultiSwapApi.SplitRoute
         let tokenOut: Token
         let recipients: [SplitRecipient]
+        let maxApprovedFee: Decimal?
 
         init(
             previewToken: String,
@@ -608,7 +641,8 @@ extension USwapMultiSwapProvider {
             response: USwapMultiSwapApi.SwapResponse,
             route: USwapMultiSwapApi.SplitRoute,
             tokenOut: Token,
-            recipients: [SplitRecipient]
+            recipients: [SplitRecipient],
+            maxApprovedFee: Decimal? = nil
         ) {
             self.previewToken = previewToken
             self.tokenIn = tokenIn
@@ -621,6 +655,7 @@ extension USwapMultiSwapProvider {
             self.route = route
             self.tokenOut = tokenOut
             self.recipients = recipients
+            self.maxApprovedFee = maxApprovedFee
         }
     }
 
@@ -660,6 +695,7 @@ extension USwapMultiSwapProvider {
         let refundAddress: String?
         let response: USwapMultiSwapApi.SwapResponse
         let sessionId: String?
+        let maxApprovedFee: Decimal?
 
         init(
             previewToken: String,
@@ -671,7 +707,8 @@ extension USwapMultiSwapProvider {
             destinationAddress: String,
             refundAddress: String?,
             response: USwapMultiSwapApi.SwapResponse,
-            sessionId: String? = nil
+            sessionId: String? = nil,
+            maxApprovedFee: Decimal? = nil
         ) {
             self.previewToken = previewToken
             self.tokenIn = tokenIn
@@ -683,6 +720,7 @@ extension USwapMultiSwapProvider {
             self.refundAddress = refundAddress
             self.response = response
             self.sessionId = sessionId
+            self.maxApprovedFee = maxApprovedFee
         }
     }
 

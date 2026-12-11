@@ -614,7 +614,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/erebuskaimoros/ThorChainKit.Swift.git",
       "state" : {
-        "revision" : "7cadf18c6042381497bc0407aa9a2fdb65e832b0"
+        "revision" : "5d9bbc79ccd6916f549376d148d907d0a941094c"
       }
     },
     {

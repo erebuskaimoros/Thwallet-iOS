@@ -69,9 +69,27 @@ extension ThorChainKitWrapper: IThorChainSwapClient {
 
 class ThorChainSwapBroadcaster: ISwapBroadcaster {
     private let account: Account
+    private let activeAccountProvider: () -> Account?
+    private let clientProvider: (Wallet) -> (any IThorChainSwapClient)?
 
-    init(account: Account) {
+    convenience init(account: Account) {
+        self.init(
+            account: account,
+            activeAccountProvider: { Core.shared.accountManager.activeAccount },
+            clientProvider: { wallet in
+                (Core.shared.adapterManager.adapter(for: wallet) as? ThorChainAdapter)?.thorChainKitWrapper
+            }
+        )
+    }
+
+    init(
+        account: Account,
+        activeAccountProvider: @escaping () -> Account?,
+        clientProvider: @escaping (Wallet) -> (any IThorChainSwapClient)?
+    ) {
         self.account = account
+        self.activeAccountProvider = activeAccountProvider
+        self.clientProvider = clientProvider
     }
 
     func prepare(_ executable: ISwapExecutable) async throws -> IPrepared {
@@ -81,7 +99,14 @@ class ThorChainSwapBroadcaster: ISwapBroadcaster {
 
         try Self.validateExecutable(executable)
 
-        guard let adapter = Core.shared.adapterManager.adapter(for: executable.token) as? ThorChainAdapter else {
+        // Verify the active account has not switched away since confirmation, and look up the
+        // adapter explicitly for the confirming account's Wallet rather than the active wallets list.
+        guard activeAccountProvider() == account else {
+            throw SwapBroadcasterError.dataMismatch
+        }
+
+        let wallet = Wallet(token: executable.token, account: account)
+        guard let client = clientProvider(wallet) else {
             throw SwapBroadcasterError.dataMismatch
         }
 
@@ -90,7 +115,8 @@ class ThorChainSwapBroadcaster: ISwapBroadcaster {
         let denom = try Self.denom(for: executable.token)
 
         return ThorChainPrepared(
-            client: adapter.thorChainKitWrapper,
+            account: account,
+            client: client,
             token: executable.token,
             kind: executable.kind,
             denom: denom,
@@ -186,6 +212,10 @@ class ThorChainSwapBroadcaster: ISwapBroadcaster {
             throw SwapBroadcasterError.dataMismatch
         }
 
+        guard prepared.account == account, activeAccountProvider() == account else {
+            throw SwapBroadcasterError.dataMismatch
+        }
+
         if case .deposit = prepared.kind, prepared.client.isStandardCosmos {
             throw SwapBroadcasterError.dataMismatch
         }
@@ -203,11 +233,16 @@ class ThorChainSwapBroadcaster: ISwapBroadcaster {
             maxApprovedFee: prepared.maxApprovedFee
         )
 
+        guard activeAccountProvider() == account else {
+            throw SwapBroadcasterError.dataMismatch
+        }
+
         return try await quoted.send()
     }
 }
 
 struct ThorChainPrepared: IPrepared {
+    let account: Account
     let client: any IThorChainSwapClient
     let token: Token
     let kind: ThorChainExecutable.Kind

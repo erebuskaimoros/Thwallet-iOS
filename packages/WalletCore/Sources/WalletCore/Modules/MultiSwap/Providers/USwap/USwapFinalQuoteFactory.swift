@@ -44,6 +44,9 @@ public final class USwapFinalQuoteFactory {
         public let mevProtectionAllowed: Bool
         // nil on a transfer route without a stub (no fee estimate) and on signed routes
         public let deposit: Deposit?
+        // Preview-approved maximum native fee carried into transfer-swap commit rebuilds
+        // (floating-fee Cosmos Hub) so a post-commit fee spike cannot silently raise the ceiling.
+        public let maxApprovedFee: Decimal?
 
         public init(
             tokenIn: Token,
@@ -55,7 +58,8 @@ public final class USwapFinalQuoteFactory {
             recipient: String?,
             transactionSettings: TransactionSettings?,
             mevProtectionAllowed: Bool,
-            deposit: Deposit?
+            deposit: Deposit?,
+            maxApprovedFee: Decimal? = nil
         ) {
             self.tokenIn = tokenIn
             self.amountIn = amountIn
@@ -67,6 +71,7 @@ public final class USwapFinalQuoteFactory {
             self.transactionSettings = transactionSettings
             self.mevProtectionAllowed = mevProtectionAllowed
             self.deposit = deposit
+            self.maxApprovedFee = maxApprovedFee
         }
     }
 
